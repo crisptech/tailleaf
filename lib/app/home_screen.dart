@@ -1,0 +1,308 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../design/theme.dart';
+import '../editor/format_bar.dart';
+import '../editor/note_editor.dart';
+import 'device.dart' as device;
+import 'note_list.dart';
+import 'notes_model.dart';
+
+/// The list beside the editor, or one at a time on a narrow screen.
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key, required this.model, required this.onSettings, this.onSync});
+
+  final NotesModel model;
+  final VoidCallback onSettings;
+
+  /// Null if there is nothing to sync with.
+  final VoidCallback? onSync;
+
+  static const twoPanes = 720.0;
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+  final _editorFocus = FocusNode();
+  late final StreamSubscription<Message> _messages;
+
+  NotesModel get _model => widget.model;
+
+  @override
+  void initState() {
+    super.initState();
+    _messages = _model.messages.stream.listen(_show);
+  }
+
+  @override
+  void dispose() {
+    _messages.cancel();
+    _search.dispose();
+    _searchFocus.dispose();
+    _editorFocus.dispose();
+    super.dispose();
+  }
+
+  void _show(Message message) {
+    if (!mounted) return;
+    final narrow = MediaQuery.sizeOf(context).width < HomeScreen.twoPanes;
+    // On a phone it stays clear of the buttons at the bottom.
+    final below = _model.session == null ? 148.0 : 64.0;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message.text),
+        width: narrow ? null : 420,
+        margin: narrow ? EdgeInsets.fromLTRB(16, 0, 16, below) : null,
+        persist: false,
+        action: message.undo == null
+            ? null
+            : SnackBarAction(label: 'Undo', onPressed: message.undo!),
+      ));
+  }
+
+  Future<void> _new() async {
+    await _model.startNote();
+    _editorFocus.requestFocus();
+  }
+
+  Future<void> _open(String path) => _model.open(path);
+
+  Future<void> _findNote() async {
+    if (MediaQuery.sizeOf(context).width < HomeScreen.twoPanes && _model.session != null) {
+      if (!await _model.closeNote()) return;
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    _searchFocus.requestFocus();
+    _search.selection = TextSelection(baseOffset: 0, extentOffset: _search.text.length);
+  }
+
+  void _clearSearch() {
+    _search.clear();
+    _model.search('');
+  }
+
+  Future<void> _openLink(String address) async {
+    if (await device.openLink(address)) return;
+    _show(Message(device.webAddress(address) == null
+        ? 'Only web and mail addresses can be opened, and this is neither: $address'
+        : 'No program on this device opened $address'));
+  }
+
+  void _escape() {
+    if (_search.text.isNotEmpty) {
+      _clearSearch();
+    } else if (_searchFocus.hasFocus) {
+      _editorFocus.requestFocus();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyN, control: true): _new,
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): _findNote,
+        const SingleActivator(LogicalKeyboardKey.comma, control: true): widget.onSettings,
+        const SingleActivator(LogicalKeyboardKey.slash, control: true): () =>
+            _model.showMarks = !_model.showMarks,
+        const SingleActivator(LogicalKeyboardKey.escape): _escape,
+      },
+      child: Focus(
+        autofocus: true,
+        skipTraversal: true,
+        child: Scaffold(
+          body: LayoutBuilder(
+            builder: (context, size) {
+              final wide = size.maxWidth >= HomeScreen.twoPanes;
+              final list = NoteListPane(
+                model: _model,
+                search: _search,
+                searchFocus: _searchFocus,
+                onOpen: _open,
+                onNew: _new,
+                onSettings: widget.onSettings,
+                onSync: widget.onSync,
+                narrow: !wide,
+              );
+              return ListenableBuilder(
+                listenable: _model,
+                builder: (context, _) {
+                  final session = _model.session;
+                  // Back leaves the note, then the search, then the app.
+                  final inNote = !wide && session != null;
+                  return PopScope(
+                    canPop: !inNote && _model.query.isEmpty,
+                    onPopInvokedWithResult: (popped, _) {
+                      if (popped) return;
+                      if (inNote) {
+                        _model.closeNote();
+                      } else {
+                        _clearSearch();
+                      }
+                    },
+                    child: !wide
+                        ? (session == null ? list : _editor(session, back: true))
+                        : Row(
+                            children: [
+                              SizedBox(width: min(320, size.maxWidth * 0.34), child: list),
+                              VerticalDivider(width: 1, color: p.line),
+                              Expanded(
+                                child: session == null
+                                    ? _nothingOpen(p)
+                                    : _editor(session, back: false),
+                              ),
+                            ],
+                          ),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _nothingOpen(Palette p) => Center(
+        child: !_model.ready
+            ? null
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _model.notes.isEmpty ? 'Write your first note' : 'No note open',
+                    style: Type.heading.copyWith(color: p.ink),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton(onPressed: _new, child: const Text('New note')),
+                ],
+              ),
+      );
+
+  Widget _editor(EditSession session, {required bool back}) => EditorPane(
+        key: ObjectKey(session),
+        session: session,
+        model: _model,
+        focus: _editorFocus,
+        back: back,
+        onOpenLink: _openLink,
+      );
+}
+
+/// The open note, with the few things that can be done to it above.
+class EditorPane extends StatefulWidget {
+  const EditorPane({
+    super.key,
+    required this.session,
+    required this.model,
+    required this.focus,
+    required this.back,
+    required this.onOpenLink,
+  });
+
+  final EditSession session;
+  final NotesModel model;
+  final FocusNode focus;
+  final bool back;
+  final ValueChanged<String> onOpenLink;
+
+  @override
+  State<EditorPane> createState() => _EditorPaneState();
+}
+
+class _EditorPaneState extends State<EditorPane> {
+  /// About 75 letters, which is comfortable to read.
+  static const _column = 680.0;
+
+  /// The address of the link under the mouse.
+  String? _link;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    final EditorPane(:session, :model, :focus, :back, :onOpenLink) = widget;
+    final error = model.saveError;
+    final path = session.note?.path;
+    return SafeArea(
+      left: back,
+      child: Column(
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                children: [
+                  if (back)
+                    IconButton(
+                      onPressed: model.closeNote,
+                      tooltip: 'Back',
+                      icon: const Icon(Icons.arrow_back),
+                    ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      error != null
+                          ? 'Not saved. Trying again. $error'
+                          : _link != null
+                              ? 'Ctrl+click opens $_link'
+                              : path ?? '',
+                      maxLines: error == null ? 1 : 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: Type.small.copyWith(color: error == null ? p.quiet : p.warning),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => model.showMarks = !model.showMarks,
+                    isSelected: model.showMarks,
+                    color: model.showMarks ? p.accent : null,
+                    tooltip: device.withKeys(
+                        model.showMarks ? 'Hide Markdown' : 'Show Markdown', 'Ctrl+/'),
+                    icon: const Icon(Icons.code),
+                  ),
+                  if (path != null)
+                    IconButton(
+                      onPressed: () => model.delete(path),
+                      tooltip: 'Delete note',
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, size) => NoteEditor(
+                controller: session.controller,
+                focusNode: focus,
+                autofocus: !back || session.note == null,
+                onOpenLink: onOpenLink,
+                onHoverLink: (link) => setState(() => _link = link),
+                style: Type.editor.copyWith(color: p.ink),
+                padding: EdgeInsets.symmetric(
+                  horizontal: max(back ? 20 : 32, (size.maxWidth - _column) / 2),
+                ),
+              ),
+            ),
+          ),
+          if (Theme.of(context).platform == TargetPlatform.android)
+            ListenableBuilder(
+              listenable: focus,
+              builder: (context, _) => focus.hasFocus
+                  ? FormatBar(controller: session.controller)
+                  : const SizedBox.shrink(),
+            ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,102 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../vault/note_file.dart';
+
+/// Where things are on this device, and the few choices the owner can make.
+class Settings extends ChangeNotifier {
+  Settings({required this.data, required this._defaultFolder}) {
+    try {
+      final values = jsonDecode(_file.readAsStringSync()) as Map<String, Object?>;
+      _folder = values['folder'] as String?;
+      _lastNote = values['lastNote'] as String?;
+      _showMarks = values['showMarks'] == true;
+      _theme = ThemeMode.values.asNameMap()[values['theme']] ?? ThemeMode.system;
+    } catch (_) {
+      // First start, or a damaged file: the defaults are fine.
+    }
+  }
+
+  static Future<Settings> load() async {
+    // For development and tests, so that they never use the real notes.
+    final override = Platform.environment['TAILLEAF_VAULT_DIR'];
+    if (override != null && override.isNotEmpty) {
+      return Settings(data: Directory(p.join(override, '.tailleaf')), defaultFolder: override);
+    }
+    final (data, documents) =
+        await (getApplicationSupportDirectory(), getApplicationDocumentsDirectory()).wait;
+    return Settings(data: data, defaultFolder: p.join(documents.path, 'Tailleaf'));
+  }
+
+  final Directory data;
+  final String _defaultFolder;
+  String? _folder;
+  String? _lastNote;
+  ThemeMode _theme = ThemeMode.system;
+  bool _showMarks = false;
+
+  File get _file => File(p.join(data.path, 'settings.json'));
+
+  String get folder => _folder ?? _defaultFolder;
+  set folder(String value) {
+    if (value == folder) return;
+    _folder = value;
+    _lastNote = null;
+    _save();
+  }
+
+  bool get showMarks => _showMarks;
+  set showMarks(bool value) {
+    if (value == _showMarks) return;
+    _showMarks = value;
+    _write();
+  }
+
+  String? get lastNote => _lastNote;
+  set lastNote(String? value) {
+    if (value == _lastNote) return;
+    _lastNote = value;
+    _write();
+  }
+
+  ThemeMode get theme => _theme;
+  set theme(ThemeMode value) {
+    if (value == _theme) return;
+    _theme = value;
+    _save();
+  }
+
+  /// Each notes folder has its own index and its own paired devices.
+  String get indexFile => p.join(data.path, 'index-$_folderId.db');
+  String get syncFile => p.join(data.path, 'sync-$_folderId.db');
+
+  String get _folderId =>
+      sha256.convert(utf8.encode(p.canonicalize(folder))).toString().substring(0, 12);
+
+  void _save() {
+    _write();
+    notifyListeners();
+  }
+
+  void _write() {
+    try {
+      data.createSync(recursive: true);
+      writeAtomically(
+        _file,
+        utf8.encode(jsonEncode({
+          'folder': _folder,
+          'lastNote': _lastNote,
+          'theme': _theme.name,
+          'showMarks': _showMarks,
+        })),
+      );
+    } on FileSystemException {
+      // The choice still holds until the app closes.
+    }
+  }
+}

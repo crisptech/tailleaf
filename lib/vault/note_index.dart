@@ -1,0 +1,241 @@
+import 'dart:io';
+
+import 'package:sqlite3/sqlite3.dart';
+
+import 'note_file.dart';
+
+/// One row of the note list.
+class NoteSummary {
+  const NoteSummary({
+    required this.path,
+    required this.title,
+    required this.snippet,
+    required this.modified,
+  });
+
+  /// Relative to the vault, with forward slashes on every platform.
+  final String path;
+  final String title;
+  final String snippet;
+  final DateTime modified;
+}
+
+/// A deleted note that is still in the trash folder.
+class TrashedNote {
+  const TrashedNote({
+    required this.path,
+    required this.from,
+    required this.title,
+    required this.snippet,
+    required this.deleted,
+  });
+
+  /// Where it is now, and where it was.
+  final String path;
+  final String from;
+  final String title;
+  final String snippet;
+
+  /// When it was deleted, or last changed if that is not known.
+  final DateTime deleted;
+}
+
+/// A copy of the notes' text that makes listing and searching fast.
+///
+/// It is never the only copy of anything: deleting the file only costs the time
+/// to read the notes again.
+class NoteIndex {
+  NoteIndex._(this._db);
+
+  /// Opens the index, starting over if the file is damaged or from another
+  /// version.
+  factory NoteIndex.open(File file) {
+    file.parent.createSync(recursive: true);
+    try {
+      return NoteIndex._(_prepare(sqlite3.open(file.path)));
+    } on SqliteException {
+      for (final suffix in ['', '-wal', '-shm']) {
+        final old = File('${file.path}$suffix');
+        if (old.existsSync()) old.deleteSync();
+      }
+      return NoteIndex._(_prepare(sqlite3.open(file.path)));
+    }
+  }
+
+  static const _version = 2;
+
+  final Database _db;
+
+  late final _put = _db.prepare(
+    'INSERT INTO notes (path, title, snippet, modified, size, hash) VALUES (?, ?, ?, ?, ?, ?) '
+    'ON CONFLICT (path) DO UPDATE SET title = excluded.title, snippet = excluded.snippet, '
+    'modified = excluded.modified, size = excluded.size, hash = excluded.hash RETURNING id',
+    persistent: true,
+  );
+  late final _clearText = _db.prepare('DELETE FROM text WHERE rowid = ?', persistent: true);
+  late final _putText =
+      _db.prepare('INSERT INTO text (rowid, title, body) VALUES (?, ?, ?)', persistent: true);
+
+  late final _hash = _db.prepare('SELECT hash FROM notes WHERE path = ?', persistent: true);
+  late final _has =
+      _db.prepare('SELECT 1 FROM notes WHERE path = ? COLLATE NOCASE LIMIT 1', persistent: true);
+
+  static Database _prepare(Database db) {
+    try {
+      db.execute('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+      if (db.userVersion != _version) {
+        db.execute('''
+          DROP TABLE IF EXISTS notes;
+          DROP TABLE IF EXISTS text;
+          CREATE TABLE notes (
+            id INTEGER PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            snippet TEXT NOT NULL,
+            modified INTEGER NOT NULL,
+            size INTEGER NOT NULL,
+            hash TEXT NOT NULL
+          );
+          CREATE INDEX notes_name ON notes (path COLLATE NOCASE);
+          CREATE INDEX notes_modified ON notes (modified DESC);
+          CREATE VIRTUAL TABLE text USING fts5 (
+            title, body, tokenize = "unicode61 remove_diacritics 2", prefix = '1 2 3'
+          );
+          PRAGMA user_version = $_version;
+        ''');
+      }
+      // Not cleared with the rest: only this knows where a deleted note was.
+      db.execute('CREATE TABLE IF NOT EXISTS trash '
+          '(path TEXT PRIMARY KEY, origin TEXT NOT NULL, at INTEGER NOT NULL)');
+      return db;
+    } on SqliteException {
+      db.close();
+      rethrow;
+    }
+  }
+
+  /// Statements go first: one left open would keep the file locked.
+  void close() {
+    _put.close();
+    _clearText.close();
+    _putText.close();
+    _hash.close();
+    _has.close();
+    _db.close();
+  }
+
+  void trashed(String path, String from, DateTime at) => _db.execute(
+      'INSERT OR REPLACE INTO trash VALUES (?, ?, ?)', [path, from, at.millisecondsSinceEpoch]);
+
+  void untrashed(String path) => _db.execute('DELETE FROM trash WHERE path = ?', [path]);
+
+  /// Where each deleted note was, and when it was deleted.
+  Map<String, (String, DateTime)> trash() => {
+        for (final row in _db.select('SELECT path, origin, at FROM trash'))
+          row['path'] as String: (
+            row['origin'] as String,
+            DateTime.fromMillisecondsSinceEpoch(row['at'] as int),
+          ),
+      };
+
+  T transaction<T>(T Function() work) {
+    _db.execute('BEGIN');
+    try {
+      final result = work();
+      _db.execute('COMMIT');
+      return result;
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  /// Size and time of every known file, to find the ones that changed.
+  Map<String, ({int size, int modified})> stamps() => {
+        for (final row in _db.select('SELECT path, size, modified FROM notes'))
+          row['path'] as String: (
+            size: row['size'] as int,
+            modified: row['modified'] as int,
+          ),
+      };
+
+  Map<String, String> hashes() => {
+        for (final row in _db.select('SELECT path, hash FROM notes'))
+          row['path'] as String: row['hash'] as String,
+      };
+
+  String? hashOf(String path) {
+    final rows = _hash.select([path]);
+    return rows.isEmpty ? null : rows.first['hash'] as String;
+  }
+
+  /// Whatever the capitals.
+  bool has(String path) => _has.select([path]).isNotEmpty;
+
+  void put({
+    required String path,
+    required String title,
+    required String snippet,
+    required int modified,
+    required int size,
+    required String hash,
+    required String body,
+  }) {
+    final id = _put.select([path, title, snippet, modified, size, hash]).first['id'] as int;
+    _clearText.execute([id]);
+    _putText.execute([id, title, body]);
+  }
+
+  void remove(String path) {
+    final rows = _db.select('DELETE FROM notes WHERE path = ? RETURNING id', [path]);
+    for (final row in rows) {
+      _clearText.execute([row['id']]);
+    }
+  }
+
+  static NoteSummary _summary(Row row) => NoteSummary(
+        path: row['path'] as String,
+        title: row['title'] as String,
+        snippet: row['snippet'] as String,
+        modified: DateTime.fromMillisecondsSinceEpoch(row['modified'] as int),
+      );
+
+  /// Every note, the last changed first.
+  List<NoteSummary> all() => [
+        for (final row in _db.select(
+            'SELECT path, title, snippet, modified FROM notes ORDER BY modified DESC, path'))
+          _summary(row),
+      ];
+
+  /// Notes that hold every word of [query], best match first. The last letters
+  /// of a word may be missing, so results appear while typing.
+  List<NoteSummary> search(String query, {int limit = 200}) {
+    final words = [
+      for (final match in _word.allMatches(query)) '"${match[0]}"*',
+    ];
+    if (words.isEmpty) return const [];
+    return [
+      for (final row in _db.select(
+        "SELECT n.path, n.title, n.modified, "
+        "snippet(text, 1, '', '', ' … ', 18) AS snippet "
+        'FROM text JOIN notes n ON n.id = text.rowid '
+        'WHERE text MATCH ? ORDER BY bm25(text, 8.0, 1.0), n.modified DESC LIMIT ?',
+        [words.join(' '), limit],
+      ))
+        NoteSummary(
+          path: row['path'] as String,
+          title: row['title'] as String,
+          snippet: (row['snippet'] as String)
+              .split('\n')
+              .map(plainLine)
+              .where((line) => line.isNotEmpty)
+              .join(' ')
+              .replaceAll(_spaces, ' '),
+          modified: DateTime.fromMillisecondsSinceEpoch(row['modified'] as int),
+        ),
+    ];
+  }
+
+  static final _word = RegExp(r'[\p{L}\p{N}\p{M}\p{Co}]+', unicode: true);
+  static final _spaces = RegExp(r'\s+');
+}

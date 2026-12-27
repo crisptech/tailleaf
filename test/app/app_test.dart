@@ -1,0 +1,290 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:tailleaf/app/app.dart';
+import 'package:tailleaf/app/device.dart' as device;
+import 'package:tailleaf/app/note_list.dart';
+import 'package:tailleaf/app/settings.dart';
+import 'package:tailleaf/design/theme.dart';
+import 'package:tailleaf/editor/note_editor.dart';
+import 'package:tailleaf/vault/vault.dart';
+
+import 'direct_store.dart';
+
+double contrast(Color a, Color b) {
+  final x = a.computeLuminance() + 0.05, y = b.computeLuminance() + 0.05;
+  return x > y ? x / y : y / x;
+}
+
+void main() {
+  late Directory temp;
+  late Directory root;
+  late Settings settings;
+  late DirectStore store;
+
+  setUp(() {
+    temp = Directory.systemTemp.createTempSync('tailleaf_test');
+    root = Directory(p.join(temp.path, 'notes'))..createSync();
+    settings = Settings(data: Directory(p.join(temp.path, 'data')), defaultFolder: root.path);
+  });
+  tearDown(() => temp.deleteSync(recursive: true));
+
+  Future<void> start(WidgetTester tester, {Size size = const Size(1100, 700)}) async {
+    tester.view
+      ..physicalSize = size
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(TailleafApp(
+      settings: settings,
+      openStore: (_) async =>
+          store = DirectStore(Vault(root, File(p.join(temp.path, 'index.db')))),
+    ));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> close(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(key);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+  }
+
+  File at(String path) => File(p.join(root.path, path));
+
+  test('all text has a contrast of 4.5:1 or better', () {
+    for (final c in [Palette.light, Palette.dark]) {
+      for (final (text, surfaces) in [
+        (c.ink, [c.page, c.side, c.field, c.hover, c.selected, c.selection]),
+        (c.quiet, [c.page, c.side, c.field, c.hover, c.selected]),
+        (c.accent, [c.page, c.side]),
+        (c.warning, [c.page, c.side]),
+        (c.onAccent, [c.accent]),
+        (c.page, [c.ink]),
+      ]) {
+        for (final surface in surfaces) {
+          expect(contrast(text, surface), greaterThanOrEqualTo(4.5), reason: '$text on $surface');
+        }
+      }
+    }
+    expect(contrast(Palette.dark.accent, Palette.light.ink), greaterThanOrEqualTo(4.5));
+    expect(contrast(Palette.light.accent, Palette.dark.ink), greaterThanOrEqualTo(4.5));
+  });
+
+  testWidgets('one key from start to a new note, which saves itself', (tester) async {
+    await start(tester);
+    expect(find.text('Write your first note'), findsOneWidget);
+    await press(tester, LogicalKeyboardKey.keyN);
+    // Goes to whatever has the focus, so this also proves the editor has it.
+    tester.testTextInput.enterText('# Plan\n\nfirst step');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(at('Plan.md').readAsStringSync(), '# Plan\n\nfirst step');
+    expect(find.descendant(of: find.byType(NoteListPane), matching: find.text('Plan')), findsOneWidget);
+    expect(find.text('first step'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('search, open with Enter, clear with Escape', (tester) async {
+    at('one.md').writeAsStringSync('One\n\nabout rivers');
+    at('two.md').writeAsStringSync('Two\n\nabout stones');
+    await start(tester);
+    await press(tester, LogicalKeyboardKey.keyF);
+    tester.testTextInput.enterText('riv');
+    await tester.pumpAndSettle();
+    expect(find.text('Two'), findsNothing);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(tester.widget<NoteEditor>(find.byType(NoteEditor)).controller.text, contains('rivers'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Two'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('a ticked box is saved, and Markdown can be shown', (tester) async {
+    at('one.md').writeAsStringSync('# One\n\n- [ ] milk');
+    await start(tester);
+    await tester.tap(find.text('One'));
+    await tester.pumpAndSettle();
+    final editor = find.byType(NoteEditor);
+    final controller = tester.widget<NoteEditor>(editor).controller;
+    expect(controller.showMarks, isFalse);
+    controller.toggleTask(2);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(at('one.md').readAsStringSync(), '# One\n\n- [x] milk');
+
+    await tester.tap(find.byTooltip('Show Markdown'));
+    await tester.pumpAndSettle();
+    expect(controller.showMarks, isTrue);
+    expect(Settings(data: settings.data, defaultFolder: root.path).showMarks, isTrue);
+    await press(tester, LogicalKeyboardKey.slash);
+    expect(controller.showMarks, isFalse);
+    expect(at('one.md').readAsStringSync(), '# One\n\n- [x] milk');
+    await close(tester);
+  });
+
+  testWidgets('delete and undo', (tester) async {
+    at('one.md').writeAsStringSync('One');
+    await start(tester);
+    await tester.tap(find.text('One'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Delete note'));
+    await tester.pumpAndSettle();
+    expect(at('one.md').existsSync(), isFalse);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(at('one.md').readAsStringSync(), 'One');
+    expect(find.byType(NoteEditor), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('a failed save is shown and tried again', (tester) async {
+    at('one.md').writeAsStringSync('One');
+    await start(tester);
+    await tester.tap(find.text('One'));
+    await tester.pumpAndSettle();
+    store.broken = true;
+    tester.widget<NoteEditor>(find.byType(NoteEditor)).controller.text = 'One, changed';
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(find.textContaining('Not saved'), findsOneWidget);
+    store.broken = false;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Not saved'), findsNothing);
+    expect(at('one.md').readAsStringSync(), 'One, changed');
+    await close(tester);
+  });
+
+  testWidgets('a narrow screen shows one thing at a time', (tester) async {
+    at('one.md').writeAsStringSync('One\n\ntext');
+    await start(tester, size: const Size(390, 800));
+    expect(find.byType(NoteEditor), findsNothing);
+    await tester.tap(find.text('One'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NoteListPane), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(NoteListPane), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('Back leaves the note, then the search, then the app', (tester) async {
+    at('one.md').writeAsStringSync('One\n\nabout rivers');
+    at('two.md').writeAsStringSync('Two\n\nabout stones');
+    for (final size in const [Size(390, 800), Size(900, 400)]) {
+      await start(tester, size: size);
+      await tester.enterText(find.byType(TextField), 'riv');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('One'));
+      await tester.pumpAndSettle();
+      if (size.width < 720) {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(NoteEditor), findsNothing);
+        expect(find.text('Two'), findsNothing, reason: 'still searching');
+      }
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Two'), findsOneWidget);
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+      expect(await navigator.maybePop(), isFalse, reason: 'the next Back is for Android');
+      await close(tester);
+    }
+  });
+
+  testWidgets('a deleted note can be found and put back later', (tester) async {
+    Directory(p.join(root.path, 'work')).createSync();
+    at('work/one.md').writeAsStringSync('One\n\ntext');
+    await start(tester, size: const Size(390, 800));
+    await tester.longPress(find.text('One'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete note'));
+    await tester.pump(const Duration(seconds: 1));
+    // The message stays clear of the buttons below the list.
+    expect(tester.getRect(find.text('Note deleted.')).bottom,
+        lessThan(tester.getRect(find.byTooltip('New note')).top));
+    for (var i = 0; i < 16; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Undo'), findsNothing);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Show deleted notes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Restore'));
+    await tester.pumpAndSettle();
+    expect(find.text('"One" is back in your notes.'), findsOneWidget);
+    expect(at('work/one.md').readAsStringSync(), 'One\n\ntext');
+    expect(find.text('Notes you delete can be brought back here.'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('the formatting bar is there while writing on a phone', (tester) async {
+    at('one.md').writeAsStringSync('One\n\ntext');
+    await start(tester, size: const Size(390, 800));
+    await tester.tap(find.text('One'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Bold'), findsNothing, reason: 'only reading');
+    await tester.tapAt(const Offset(200, 400));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Bold'), findsOneWidget);
+    expect(find.textContaining('Ctrl'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Bold'), findsNothing);
+    await close(tester);
+  });
+
+  test('only web and mail addresses are ever opened', () {
+    for (final good in ['https://a.example/x?y=1', 'http://a.example', 'mailto:a@b.example', 'www.a.example']) {
+      expect(device.webAddress(good), isNotNull, reason: good);
+    }
+    for (final bad in ['file:///C:/x.exe', 'C:\\x.exe', '\\\\host\\x', 'javascript:x', 'ms-settings:x', 'notes.md', 'https:', 'mailto:', '']) {
+      expect(device.webAddress(bad), isNull, reason: bad);
+    }
+  });
+
+  testWidgets('the theme is remembered, and settings fit a small window', (tester) async {
+    await start(tester, size: const Size(360, 400));
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    expect(Theme.of(tester.element(find.text('Dark'))).brightness, Brightness.dark);
+    expect(Settings(data: settings.data, defaultFolder: 'x').theme, ThemeMode.dark);
+    await close(tester);
+  });
+
+  testWidgets('text twice as large still fits', (tester) async {
+    at('one.md').writeAsStringSync('A rather long title for a note\n\nand some more text here');
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await start(tester, size: const Size(390, 800));
+    await tester.tap(find.textContaining('A rather'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await close(tester);
+  });
+
+  test('pasted Windows line breaks become plain ones, others stay', () {
+    TextEditingValue value(String text, int cursor) =>
+        TextEditingValue(text: text, selection: TextSelection.collapsed(offset: cursor));
+    const formatter = PastedLineBreaks();
+    expect(formatter.formatEditUpdate(value('ab', 1), value('ax\r\ny\r\nb', 7)),
+        value('ax\ny\nb', 5));
+    // This note already had one, and typing must not change that line.
+    expect(formatter.formatEditUpdate(value('a\r\nb', 4), value('a\r\nbc', 5)),
+        value('a\r\nbc', 5));
+  });
+}

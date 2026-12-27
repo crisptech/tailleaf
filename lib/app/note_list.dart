@@ -1,0 +1,341 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../design/theme.dart';
+import '../vault/note_index.dart';
+import 'device.dart' as device;
+import 'notes_model.dart';
+import 'sync_dialog.dart';
+
+/// Search, a button for a new note, and the notes, newest first.
+class NoteListPane extends StatelessWidget {
+  const NoteListPane({
+    super.key,
+    required this.model,
+    required this.search,
+    required this.searchFocus,
+    required this.onOpen,
+    required this.onNew,
+    required this.onSettings,
+    this.onSync,
+    this.narrow = false,
+  });
+
+  final NotesModel model;
+  final TextEditingController search;
+  final FocusNode searchFocus;
+  final ValueChanged<String> onOpen;
+  final VoidCallback onNew;
+  final VoidCallback onSettings;
+  final VoidCallback? onSync;
+
+  /// On a phone the button for a new note is where the thumb is.
+  final bool narrow;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    return ColoredBox(
+      color: p.side,
+      child: SafeArea(
+        right: false,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(child: _SearchField(controller: search, focus: searchFocus, model: model, onOpen: onOpen)),
+                  const SizedBox(width: 4),
+                  if (!narrow)
+                    IconButton(
+                      onPressed: onNew,
+                      tooltip: device.withKeys('New note', 'Ctrl+N'),
+                      color: p.accent,
+                      icon: const Icon(Icons.edit_note, size: 26),
+                    ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ListenableBuilder(
+                    listenable: model,
+                    builder: (context, _) => _notes(context, p),
+                  ),
+                  if (narrow)
+                    Positioned(
+                      right: 16,
+                      bottom: 16,
+                      child: FloatingActionButton(
+                        onPressed: onNew,
+                        tooltip: 'New note',
+                        elevation: 2,
+                        backgroundColor: p.accent,
+                        foregroundColor: p.onAccent,
+                        shape: const RoundedRectangleBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(14)),
+                        ),
+                        child: const Icon(Icons.edit_note, size: 28),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: p.line),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ListenableBuilder(
+                      listenable: model,
+                      builder: (context, _) => StreamBuilder(
+                        stream: model.sync?.states,
+                        initialData: model.sync?.state,
+                        builder: (context, sync) => Text(
+                          [
+                            switch (model.notes.length) {
+                              _ when !model.ready => '',
+                              1 => '1 note',
+                              final n => '$n notes',
+                            },
+                            if (model.ready) ?SyncButton.words(sync.data),
+                          ].join(', '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Type.small.copyWith(color: p.quiet),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (onSync != null) SyncButton(sync: model.sync!, onPressed: onSync!),
+                  IconButton(
+                    onPressed: onSettings,
+                    tooltip: 'Settings',
+                    icon: const Icon(Icons.tune),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _notes(BuildContext context, Palette p) {
+    final results = model.results;
+    final shown = results ?? model.notes;
+    if (shown.isEmpty) {
+      return Align(
+        alignment: Alignment.topLeft,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: Text(
+            !model.ready
+                ? ''
+                : results != null
+                    ? 'No note has all of these words.'
+                    : 'Notes you write show up here.',
+            style: Type.body.copyWith(color: p.quiet),
+          ),
+        ),
+      );
+    }
+    final scale = MediaQuery.textScalerOf(context);
+    final height = 26 + scale.scale(14) * 1.4 + scale.scale(12.5) * 1.4;
+    final now = DateTime.now();
+    return ListView.builder(
+      key: PageStorageKey(results == null ? 'all' : 'found'),
+      padding: EdgeInsets.only(bottom: narrow ? 88 : 8),
+      // One fixed height, so 10,000 notes scroll as easily as ten.
+      itemExtent: height,
+      itemCount: shown.length,
+      itemBuilder: (context, i) => _NoteRow(
+        note: shown[i],
+        now: now,
+        selected: shown[i].path == model.session?.note?.path,
+        onOpen: () => onOpen(shown[i].path),
+        onDelete: () => model.delete(shown[i].path),
+      ),
+    );
+  }
+}
+
+class _SearchField extends StatelessWidget {
+  const _SearchField({
+    required this.controller,
+    required this.focus,
+    required this.model,
+    required this.onOpen,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focus;
+  final NotesModel model;
+  final ValueChanged<String> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    return TextField(
+      controller: controller,
+      focusNode: focus,
+      onChanged: model.search,
+      onSubmitted: (_) {
+        final found = model.results;
+        if (found != null && found.isNotEmpty) onOpen(found.first.path);
+      },
+      style: Type.body,
+      decoration: InputDecoration(
+        hintText: 'Search',
+        hintStyle: Type.body.copyWith(color: p.quiet),
+        isDense: true,
+        filled: true,
+        fillColor: p.field,
+        hoverColor: Colors.transparent,
+        prefixIcon: Icon(Icons.search, size: 18, color: p.quiet),
+        prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 36),
+        suffixIcon: ValueListenableBuilder(
+          valueListenable: controller,
+          builder: (context, value, _) => value.text.isEmpty
+              ? const SizedBox.shrink()
+              : IconButton(
+                  onPressed: () {
+                    controller.clear();
+                    model.search('');
+                  },
+                  tooltip: device.withKeys('Clear', 'Esc'),
+                  icon: const Icon(Icons.close, size: 16),
+                ),
+        ),
+        suffixIconConstraints: const BoxConstraints(minHeight: 36, maxHeight: 36),
+        contentPadding: const EdgeInsets.symmetric(vertical: 9),
+        border: const OutlineInputBorder(
+          borderSide: BorderSide.none,
+          borderRadius: BorderRadius.all(Radius.circular(6)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: p.accent, width: 1.5),
+          borderRadius: const BorderRadius.all(Radius.circular(6)),
+        ),
+      ),
+    );
+  }
+}
+
+class _NoteRow extends StatefulWidget {
+  const _NoteRow({
+    required this.note,
+    required this.now,
+    required this.selected,
+    required this.onOpen,
+    required this.onDelete,
+  });
+
+  final NoteSummary note;
+  final DateTime now;
+  final bool selected;
+  final VoidCallback onOpen;
+  final VoidCallback onDelete;
+
+  @override
+  State<_NoteRow> createState() => _NoteRowState();
+}
+
+class _NoteRowState extends State<_NoteRow> {
+  bool _focused = false;
+
+  Future<void> _menu(BuildContext context, Offset at) async {
+    final screen = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final delete = await showMenu<bool>(
+      context: context,
+      position: RelativeRect.fromRect(at & Size.zero, Offset.zero & screen.size),
+      items: const [
+        PopupMenuItem(value: true, height: 40, child: Text('Delete note', style: Type.body)),
+      ],
+    );
+    if (delete ?? false) widget.onDelete();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    final _NoteRow(:note, :now, :selected, :onOpen) = widget;
+    var held = Offset.zero;
+    return Semantics(
+      selected: selected,
+      child: Material(
+        color: selected ? p.selected : Colors.transparent,
+        child: InkWell(
+          onTap: onOpen,
+          onTapDown: (details) => held = details.globalPosition,
+          onLongPress: () => _menu(context, held),
+          onSecondaryTapUp: (details) => _menu(context, details.globalPosition),
+          hoverColor: selected ? Colors.transparent : p.hover,
+          focusColor: Colors.transparent,
+          onFocusChange: (focused) => setState(() => _focused = focused),
+          child: Container(
+            foregroundDecoration: _focused
+                ? BoxDecoration(border: Border.all(color: p.accent, width: 2))
+                : null,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        note.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Type.strong.copyWith(color: p.ink),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      shortDate(context, note.modified, now),
+                      style: Type.small.copyWith(color: p.quiet),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  note.snippet.isEmpty ? 'No other text' : note.snippet,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Type.small.copyWith(color: p.quiet),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+const _months = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', //
+];
+const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/// The time for today, the day for this week, otherwise the date.
+String shortDate(BuildContext context, DateTime date, DateTime now) {
+  final days = DateTime.utc(now.year, now.month, now.day)
+      .difference(DateTime.utc(date.year, date.month, date.day))
+      .inDays;
+  if (days == 0) {
+    return MaterialLocalizations.of(context).formatTimeOfDay(
+      TimeOfDay.fromDateTime(date),
+      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+    );
+  }
+  if (days > 0 && days < 7) return _days[date.weekday - 1];
+  final day = '${date.day} ${_months[date.month - 1]}';
+  return date.year == now.year ? day : '$day ${date.year}';
+}

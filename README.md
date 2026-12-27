@@ -1,0 +1,111 @@
+# Tailleaf
+
+Notes that sync straight between your Windows PC and your Android phone over your own
+Tailscale network. No cloud and no account.
+
+**Status: test version. Everything planned for version 1 is there, and it has not been used on real
+phones for long yet. Keep a copy of notes that matter.**
+
+## What it does
+
+- Write a note on one device and read it on the other. Each device has its own full copy, so it also
+  works without a connection.
+- While both apps are open, each save shows up on the other device at once, also in a note that is open
+  there.
+- Notes changed on both devices while they were apart are joined. If both changed the same words, both
+  versions stay in the note, and the second one says which device it came from.
+- Notes look finished while you write them: headings, bold, lists, tick boxes, quotes and code, without
+  the `#` and `**` around them. Type the Markdown as usual, or select text and press Ctrl+B.
+- Tap a box to tick it. Enter continues a list, Enter on an empty item ends it.
+- On the phone, buttons above the keyboard make headings, bold, italic, lists and tick boxes.
+- Tap a link to open it. On Windows, hold Ctrl and click. To change its address, show the Markdown.
+- One button shows the Markdown itself, for example to change the address of a link.
+- Notes save themselves.
+- Every note is a plain `.md` file. On Windows they are in a normal folder (`Documents\Tailleaf`, or one
+  you choose), on Android inside the app.
+- Search all notes as you type.
+- Change a file with another program and it shows up here, and on your other devices.
+- Deleted notes go to a `.trash` folder inside the notes folder, with Undo. **Settings, Show
+  deleted notes** brings them back later. Nothing empties that folder by itself.
+- Light and dark theme.
+
+| Key | Does |
+|---|---|
+| Ctrl+N | New note |
+| Ctrl+F | Search. Enter opens the first result, Esc clears |
+| Ctrl+B, Ctrl+I | Bold, italic |
+| Ctrl+/ | Show or hide the Markdown |
+| Ctrl+, | Settings |
+
+Tables and pictures are shown as they are typed.
+
+## Install
+
+- Windows 10 or 11: run `Tailleaf-<version>-setup.exe`. It needs no administrator. Windows may warn
+  about an unknown publisher, because the installer is not signed.
+- Android 7 or later, 64-bit: open `Tailleaf-<version>.apk` on the phone and allow the installation.
+- [Tailscale](https://tailscale.com) on both, signed in to the same network. Without it the app works
+  too, but nothing syncs.
+
+Tailleaf is not affiliated with or endorsed by Tailscale.
+
+## Pair two devices
+
+1. Connect Tailscale on both.
+2. On one device, press the devices button below the note list, then **Show a code**.
+3. On the other, press the same button, then **Enter a code**, and type it.
+
+That is needed once. The line below the notes then says whether the devices are in sync. More devices can be added
+the same way; pair each one with each other one.
+
+## Good to know
+
+- Both devices have to be on at the same time to exchange notes, because no server keeps them.
+- The phone syncs while the app is open, and catches up as soon as it is opened.
+- A deleted note is deleted on all devices, and goes to the trash on each. If someone went on writing in
+  it on another device, it stays.
+- Removing the app from the phone removes the notes on that phone.
+- The paired devices belong to the notes folder. Another folder has to be paired again.
+
+## Privacy
+
+- The app talks to your paired devices and to nothing else. There is no account and no tracking.
+- It listens only on the Tailscale address, and only if a device is paired or the pairing screen is open.
+- Tailscale encrypts the connection. On top of that, paired devices prove to each other with a secret
+  key who they are, so other computers in the same Tailscale network cannot read notes.
+- The files on the disk are not encrypted by the app. Phones encrypt their storage. The settings on
+  Windows say whether the drive is encrypted.
+- Android does not copy the notes into its cloud backup.
+
+## Speed so far
+
+On Windows, with the same 1,000 notes in each app:
+
+| | Tailleaf | Obsidian | Joplin |
+|---|---|---|---|
+| Note on screen after start | 0.31 s | 0.63 s | 5.4 s |
+| Memory | 59 MB | 201 MB | 652 MB |
+| Size on disk | 29 MB | 384 MB | 694 MB |
+
+From saving a note to the finished file on another device it takes about 25 ms on one computer. Over a
+real network, its delay comes on top.
+
+How it is measured, what is not measured yet, and more numbers: [docs/bench](docs/bench/README.md).
+
+## Build from source
+
+Needs [Flutter](https://flutter.dev) 3.50, Visual Studio with C++ for Windows, and the Android SDK
+for Android.
+
+```powershell
+flutter test
+flutter build windows
+flutter build apk --split-per-abi
+```
+
+`tool/release.ps1` makes the installer and the Android app, and needs Inno Setup.
+
+## License
+
+MIT, see [LICENSE](LICENSE). `lib/editor/flutter/` is derived from Flutter and keeps
+[its BSD license](lib/editor/flutter/LICENSE).

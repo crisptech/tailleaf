@@ -1,0 +1,600 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+
+import '../vault/vault.dart';
+import 'pairing_code.dart';
+import 'peer_session.dart';
+import 'replica.dart';
+import 'sync_book.dart';
+import 'sync_state.dart';
+import 'version.dart';
+import 'wire.dart';
+
+/// What sync has to know about this device. Can be sent to another isolate.
+class SyncSetup {
+  const SyncSetup({
+    required this.bookFile,
+    required this.name,
+    required this.mobile,
+    this.address,
+    this.shownAddress,
+    this.port = 47800,
+  });
+
+  final String bookFile;
+
+  /// What other devices call this one.
+  final String name;
+  final bool mobile;
+
+  /// Only for tests on one computer. Otherwise the Tailscale address is used.
+  final String? address;
+
+  /// What others have to call to reach [address], if that differs.
+  final String? shownAddress;
+  final int port;
+}
+
+/// Finds the paired devices, keeps connections to them and pairs new ones.
+///
+/// It only ever listens on the Tailscale address and only talks to addresses of
+/// the same network. It calls no server. As long as no device is paired and nobody
+/// is about to pair one, it does not listen at all.
+class SyncEngine {
+  SyncEngine(this.vault, this.setup, {required this.onNotes, required this.onState}) {
+    book = SyncBook.open(File(setup.bookFile));
+    replica = Replica(vault, book, announce: _announce);
+    _devices = book.devices();
+    _tick();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+  }
+
+  static const portSteps = 4;
+  static const _silence = Duration(seconds: 12);
+  static const _dead = Duration(seconds: 30);
+  static const _codeTime = Duration(minutes: 10);
+  static const _codeTries = 5;
+
+  final Vault vault;
+  final SyncSetup setup;
+
+  /// Sync changed notes on this device.
+  final void Function() onNotes;
+  final void Function(SyncState state) onState;
+
+  late final SyncBook book;
+  late final Replica replica;
+  late final Timer _timer;
+  late List<Device> _devices;
+
+  final _links = <String, _Link>{};
+  final _dialing = <String>{};
+  final _nextDial = <String, DateTime>{};
+  final _failures = <String, int>{};
+  final _problems = <String, String>{};
+  int _answering = 0;
+
+  ServerSocket? _server;
+  InternetAddress? _address;
+  int _portStep = 0;
+  DateTime _nextLook = DateTime(0);
+  String? _bindProblem;
+  bool _pairing = false;
+  bool _awake = true;
+  bool _stopped = false;
+  bool _ticking = false;
+
+  PairingCode? _code;
+  DateTime? _codeEnds;
+  int _tries = 0;
+
+  // ------------------------------------------------------------------- state
+
+  Timer? _telling;
+
+  void _tell() => _telling ??= Timer(const Duration(milliseconds: 60), () {
+        _telling = null;
+        if (!_stopped) onState(state);
+      });
+
+  SyncState get state => SyncState(
+        network: _address != null,
+        problem: _bindProblem,
+        code: _code?.toString(),
+        codeEnds: _codeEnds,
+        devices: [
+          for (final d in _devices)
+            DeviceState(
+              id: d.id,
+              name: d.name,
+              mobile: d.mobile,
+              connected: _links.containsKey(d.id),
+              left: _links[d.id]?.session.left ?? 0,
+              seen: d.seen,
+              problem: _links[d.id]?.session.problem ?? _problems[d.id],
+            ),
+        ],
+      );
+
+  void _putDevice(Device device) {
+    book.putDevice(device);
+    _devices = book.devices();
+    _tell();
+  }
+
+  void _announce(NoteVersion version, String? from) {
+    for (final link in _links.values) {
+      if (link.device.id != from) link.session.push(version);
+    }
+  }
+
+  // ----------------------------------------------------------------- network
+
+  /// The address of this device on the tailnet, if it is connected.
+  Future<InternetAddress?> _findAddress() async {
+    if (setup.address != null) return InternetAddress(setup.address!);
+    final all = await NetworkInterface.list(type: InternetAddressType.IPv4);
+    for (final interface in all) {
+      // Phone networks use the same range of addresses, so the name counts too.
+      if (!RegExp('tailscale|tun', caseSensitive: false).hasMatch(interface.name)) continue;
+      for (final address in interface.addresses) {
+        if (address.rawAddress[0] == 100 && address.rawAddress[1] & 0xC0 == 64) return address;
+      }
+    }
+    return null;
+  }
+
+  bool _isNear(InternetAddress other) {
+    final a = _address?.rawAddress, b = other.rawAddress;
+    return a != null && b.length == 4 && a[0] == b[0] && a[1] & 0xC0 == b[1] & 0xC0;
+  }
+
+  Future<void> _look() async {
+    final now = DateTime.now();
+    if (now.isBefore(_nextLook)) return;
+    // Looking is cheap but not free: seldom while all is well.
+    _nextLook = now.add(Duration(seconds: _links.isNotEmpty ? 60 : (_server == null ? 2 : 10)));
+    InternetAddress? found;
+    if (_pairing || _devices.isNotEmpty) {
+      try {
+        found = await _findAddress();
+      } on SocketException {
+        return;
+      }
+    }
+    if (_stopped || found == _address && (_server != null || found == null)) return;
+    await _server?.close();
+    _server = null;
+    _address = found;
+    _bindProblem = null;
+    for (var step = 0; found != null && step < portSteps; step++) {
+      try {
+        final server = await ServerSocket.bind(found, setup.port + step);
+        if (_stopped) {
+          await server.close();
+          return;
+        }
+        _server = server;
+        _portStep = step;
+        server.listen(_accept, onError: (_) => _forgetServer(), onDone: _forgetServer);
+        break;
+      } on SocketException {
+        // Taken, for example by a second window.
+      }
+    }
+    if (found != null && _server == null) {
+      _bindProblem = 'Other programs use the ports that Tailleaf needs.';
+    }
+    if (_address == null) _hideCode();
+    _nextDial.clear();
+    _failures.clear();
+    _tell();
+  }
+
+  void _forgetServer() {
+    _server = null;
+    _nextLook = DateTime(0);
+  }
+
+  // ------------------------------------------------------------------ rhythm
+
+  Future<void> _tick() async {
+    if (_ticking || _stopped || !_awake) return;
+    _ticking = true;
+    try {
+      await _look();
+      if (_stopped) return;
+      final now = DateTime.now();
+      if (_codeEnds != null && now.isAfter(_codeEnds!)) _hideCode();
+      for (final link in [..._links.values]) {
+        link.tick(now);
+      }
+      for (final device in _devices) {
+        // A phone calls as soon as the app is open there. Calling it all the
+        // time would only empty its battery.
+        if (device.mobile && !setup.mobile) continue;
+        if (_links.containsKey(device.id) || _dialing.contains(device.id)) continue;
+        if (_address == null || now.isBefore(_nextDial[device.id] ?? now)) continue;
+        unawaited(_dial(device));
+      }
+    } finally {
+      _ticking = false;
+    }
+  }
+
+  /// The app came to the front: connections from before may be dead.
+  void wake() {
+    _awake = true;
+    _sleeping?.cancel();
+    if (setup.mobile) _dropAll();
+    _nextLook = DateTime(0);
+    _nextDial.clear();
+    _failures.clear();
+    _tick();
+  }
+
+  Timer? _sleeping;
+
+  /// The app is no longer in front. On a phone the last changes still go out,
+  /// then everything stops, for the battery.
+  void sleep() {
+    if (!setup.mobile) return;
+    _sleeping?.cancel();
+    _sleeping = Timer(const Duration(seconds: 5), () {
+      _awake = false;
+      _dropAll();
+    });
+  }
+
+  void _dropAll() {
+    for (final link in [..._links.values]) {
+      link.close();
+    }
+  }
+
+  Future<void> stop() async {
+    _stopped = true;
+    _timer.cancel();
+    _telling?.cancel();
+    _sleeping?.cancel();
+    _dropAll();
+    await _server?.close();
+    book.close();
+  }
+
+  // ------------------------------------------------------------- connections
+
+  Map<String, Object?> get _me => {
+        'id': book.me,
+        'name': setup.name,
+        'mobile': setup.mobile,
+        'port': setup.port + _portStep,
+      };
+
+  Future<Socket> _connect(InternetAddress address, int port, {int seconds = 4}) =>
+      Socket.connect(address, port,
+          sourceAddress: setup.address == null ? null : _address,
+          timeout: Duration(seconds: seconds));
+
+  Future<void> _dial(Device device) async {
+    _dialing.add(device.id);
+    Wire? wire;
+    try {
+      wire = Wire(await _connect(InternetAddress(device.address), device.port));
+      await wire.dial({'for': 'notes', ..._me}, device.key).timeout(const Duration(seconds: 8));
+      _failures.remove(device.id);
+      _dialing.remove(device.id);
+      _use(device, wire, dialed: true);
+    } catch (e) {
+      wire?.close();
+      final failures = _failures[device.id] = (_failures[device.id] ?? 0) + 1;
+      // A phone is only awake while someone looks at it, so it tries often.
+      final wait = setup.mobile ? 2 : (failures < 5 ? 3 : 15);
+      _nextDial[device.id] = DateTime.now().add(Duration(seconds: failures > 30 ? 15 : wait));
+      final problem = e is WireException ? e.message : null;
+      if (problem != _problems[device.id]) {
+        if (problem == null) {
+          _problems.remove(device.id);
+        } else {
+          _problems[device.id] = problem;
+        }
+        _tell();
+      }
+    } finally {
+      _dialing.remove(device.id);
+    }
+  }
+
+  Future<void> _accept(Socket socket) async {
+    if (!_isNear(socket.remoteAddress) || _answering >= 8) {
+      socket.destroy();
+      return;
+    }
+    _answering++;
+    final wire = Wire(socket);
+    try {
+      PairingCode? code;
+      final hello = await wire.answer((hello) {
+        if (hello['for'] == 'pairing') {
+          code = _code;
+          if (code == null) {
+            throw const WireException('That code is no longer valid. Show a new one.');
+          }
+          return _pairingKey(code!);
+        }
+        final device = _devices.where((d) => d.id == hello['id']).firstOrNull;
+        if (device == null) {
+          throw const WireException('The other device no longer knows this one. Pair them again.');
+        }
+        return device.key;
+      }, onWrongKey: () {
+        if (code != null && ++_tries >= _codeTries) _hideCode();
+      }).timeout(const Duration(seconds: 8));
+      if (code != null) {
+        // Works once.
+        if (code != _code) throw const WireException('That code was used already.');
+        _hideCode();
+        await _givePairing(wire, hello);
+      } else {
+        final device = _devices.firstWhere((d) => d.id == hello['id']);
+        _use(_updated(device, hello, socket.remoteAddress), wire, dialed: false);
+      }
+    } catch (_) {
+      await wire.flushed();
+      wire.close();
+    } finally {
+      _answering--;
+    }
+  }
+
+  Device _updated(Device device, Map<String, Object?> hello, InternetAddress address) {
+    final now = device.change(
+        name: hello['name'] as String?, port: hello['port'] as int?, address: address.address);
+    _putDevice(now);
+    return now;
+  }
+
+  /// Whether this device joins what was changed on both. Computers do it for
+  /// phones, which saves battery. Otherwise the ids decide.
+  bool _joinsWith(Device other) => setup.mobile == other.mobile
+      ? book.me.compareTo(other.id) < 0
+      : !setup.mobile;
+
+  bool _waits() => _links.values.any((link) => !link.session.joins);
+
+  void _use(Device device, Wire wire, {required bool dialed}) {
+    if (_stopped || _devices.every((d) => d.id != device.id)) return wire.close();
+    final old = _links[device.id];
+    if (old != null) {
+      // Both called at once: both keep the call of the smaller id.
+      final keepNew = old.dialed == dialed || dialed == book.me.compareTo(device.id) < 0;
+      if (!keepNew) return wire.close();
+      old.close();
+    }
+    _problems.remove(device.id);
+    final link = _links[device.id] = _Link(this, device, wire, dialed: dialed);
+    link.run();
+    _tell();
+  }
+
+  void _lost(_Link link) {
+    final id = link.device.id;
+    if (_links[id] != link) return;
+    _links.remove(id);
+    if (_stopped) return;
+    final device = _devices.where((d) => d.id == id).firstOrNull;
+    if (device != null) _putDevice(device.change(seen: DateTime.now()));
+    // At once if it worked for a while, as when a phone changes networks.
+    final wait = link.age.elapsed > const Duration(seconds: 5) ? 0 : 1;
+    _nextDial[id] = DateTime.now().add(Duration(seconds: wait));
+    if (wait == 0) unawaited(_tick());
+    _tell();
+  }
+
+  // ----------------------------------------------------------------- pairing
+
+  static List<int> _pairingKey(PairingCode code) =>
+      Hmac(sha256, code.secret).convert(utf8.encode('tailleaf pairing')).bytes;
+
+  /// Someone looks at the sync screen, so the network has to be ready.
+  Future<void> openPairing() async {
+    _pairing = true;
+    while (_ticking) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    if (_server == null) _nextLook = DateTime(0);
+    await _tick();
+    _tell();
+  }
+
+  void closePairing() {
+    _pairing = false;
+    _hideCode();
+    if (_devices.isEmpty) _nextLook = DateTime(0);
+  }
+
+  /// Shows a code for another device to type in.
+  void showCode() {
+    if (_server == null) {
+      throw VaultException(_bindProblem ?? 'Tailscale is not connected on this device.');
+    }
+    final address =
+        setup.shownAddress == null ? _address! : InternetAddress(setup.shownAddress!);
+    _code = PairingCode.make(address, _portStep);
+    _codeEnds = DateTime.now().add(_codeTime);
+    _tries = 0;
+    _tell();
+  }
+
+  void _hideCode() {
+    if (_code == null) return;
+    _code = null;
+    _codeEnds = null;
+    _tell();
+  }
+
+  void hideCode() => _hideCode();
+
+  Future<void> _givePairing(Wire wire, Map<String, Object?> hello) async {
+    final key = randomBytes(32);
+    // Saved first. If the answer gets lost, trying again replaces it.
+    _putDevice(_deviceFrom(hello, key, wire.socket.remoteAddress));
+    wire.send((values: {..._me, 'key': base64Encode(key)}, bytes: null));
+    await wire.flushed();
+    // The other side closes the connection when it has saved the key.
+    await wire.read().timeout(const Duration(seconds: 5));
+    wire.close();
+  }
+
+  Device _deviceFrom(Map<String, Object?> hello, Uint8List key, InternetAddress address) => Device(
+        id: hello['id']! as String,
+        name: hello['name']! as String,
+        mobile: hello['mobile']! as bool,
+        key: key,
+        address: address.address,
+        port: hello['port']! as int,
+      );
+
+  /// Pairs with the device that shows [text]. Returns its name.
+  Future<String> enterCode(String text) async {
+    final code = PairingCode.read(text);
+    if (code == null) throw const VaultException('That is not a complete code.');
+    final mine = _address;
+    if (mine == null) throw const VaultException('Tailscale is not connected on this device.');
+    final address = code.address(mine);
+    if (address == mine && code.portStep == _portStep && _server != null) {
+      throw const VaultException('That is the code of this device. Type it on the other one.');
+    }
+    Wire? wire;
+    try {
+      wire = Wire(await _connect(address, setup.port + code.portStep, seconds: 8));
+      await wire
+          .dial({'for': 'pairing', ..._me}, _pairingKey(code)).timeout(const Duration(seconds: 8));
+      final answer = (await wire.read().timeout(const Duration(seconds: 8))).values;
+      final device = _deviceFrom(answer, base64Decode(answer['key']! as String), address);
+      _links[device.id]?.close();
+      _putDevice(device);
+      wire.send((values: {'t': 'saved'}, bytes: null));
+      await wire.flushed();
+      _nextDial.remove(device.id);
+      _failures.remove(device.id);
+      unawaited(_dial(device));
+      return device.name;
+    } on WireException catch (e) {
+      throw VaultException(e.message);
+    } on SocketException {
+      throw const VaultException(
+          'The other device was not found. Check the code, and that Tailscale is connected on both.');
+    } on TimeoutException {
+      throw const VaultException('The other device did not answer. Try again.');
+    } finally {
+      wire?.close();
+    }
+  }
+
+  /// Ends the pairing. The notes stay on both devices.
+  void remove(String id) {
+    book.removeDevice(id);
+    _devices = book.devices();
+    if (_devices.isEmpty) _nextLook = DateTime(0);
+    _problems.remove(id);
+    _links.remove(id)?.close();
+    _tell();
+  }
+}
+
+/// A working connection to a paired device.
+class _Link {
+  _Link(this.engine, this.device, this.wire, {required this.dialed});
+
+  final SyncEngine engine;
+  final Device device;
+  final Wire wire;
+  final bool dialed;
+
+  late final session = PeerSession(
+    engine.replica,
+    device,
+    joins: engine._joinsWith(device),
+    send: _send,
+    room: _room,
+    waits: engine._waits,
+    onNotes: engine.onNotes,
+    onProgress: _progress,
+  );
+
+  final age = Stopwatch()..start();
+  final _sinceSent = Stopwatch()..start();
+  Stopwatch? _waiting;
+  DateTime? _again;
+  int _shown = -1;
+
+  void _send(Message message) {
+    _sinceSent.reset();
+    wire.send(message);
+  }
+
+  Future<void> _room() async {
+    // Lets typing and searching have a turn between two notes.
+    await Future<void>.delayed(Duration.zero);
+    await wire.flushed();
+  }
+
+  void _progress() {
+    // Once a second is enough while many notes arrive.
+    final left = session.left;
+    if (left == _shown || left > 0 && _shown > 0 && left % 25 != 0) return;
+    _shown = left;
+    engine._tell();
+  }
+
+  Future<void> run() async {
+    session.start();
+    try {
+      while (true) {
+        final message = await wire.read();
+        if (message.values['t'] == 'ping') {
+          _send((values: {'t': 'pong'}, bytes: null));
+        } else {
+          session.receive(message);
+        }
+      }
+    } catch (_) {
+      // Gone, or it sent nonsense. Either way a new connection starts afresh.
+    }
+    close();
+  }
+
+  void tick(DateTime now) {
+    if (wire.sinceHeard.elapsed > SyncEngine._dead) return close();
+    if (_sinceSent.elapsed > SyncEngine._silence) _send((values: {'t': 'ping'}, bytes: null));
+    if (session.isWaiting) {
+      _waiting ??= Stopwatch()..start();
+      if (_waiting!.elapsed > const Duration(seconds: 3)) {
+        _waiting = null;
+        session.stopWaiting();
+      }
+    } else {
+      _waiting = null;
+    }
+    if (session.problem != null) {
+      // For example a file that another program holds. It may be free by now.
+      _again ??= now.add(const Duration(seconds: 20));
+      if (now.isAfter(_again!)) {
+        _again = null;
+        session.start();
+        engine._tell();
+      }
+    }
+  }
+
+  void close() {
+    session.close();
+    wire.close();
+    engine._lost(this);
+  }
+}

@@ -1,0 +1,84 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+
+const _channel = MethodChannel('tailleaf/device');
+
+bool get isMobile => Platform.isAndroid;
+
+/// What other devices call this one.
+Future<String> name() async {
+  final given = Platform.environment['TAILLEAF_NAME'];
+  if (given != null && given.isNotEmpty) return given;
+  if (Platform.isWindows) return Platform.localHostname;
+  try {
+    return await _channel.invokeMethod<String>('name') ?? 'Phone';
+  } on PlatformException {
+    return 'Phone';
+  } on MissingPluginException {
+    return 'Phone';
+  }
+}
+
+/// Only for tests without Tailscale: the address to use, and the one others call.
+const _testNetwork = String.fromEnvironment('TAILLEAF_NET');
+List<String> get _test => switch (Platform.environment['TAILLEAF_NET'] ?? _testNetwork) {
+      '' => const [],
+      final both => both.split(','),
+    };
+String? get testAddress => _test.firstOrNull;
+String? get testShownAddress => _test.length < 2 ? null : _test[1];
+
+/// Whether the drive that holds [folder] is encrypted. Null if Windows does not say.
+Future<bool?> isEncrypted(String folder) async {
+  if (!Platform.isWindows) return null;
+  try {
+    final state = await _channel.invokeMethod<int>('protection', p.rootPrefix(folder));
+    return switch (state) { 1 || 3 => true, 2 || 4 || 5 => false, _ => null };
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
+  }
+}
+
+/// [name] with its keys, if this device has them.
+String withKeys(String name, String keys) =>
+    defaultTargetPlatform == TargetPlatform.android ? name : '$name ($keys)';
+
+/// Opens a web or mail address outside the app. False if that did not work.
+///
+/// Nothing else is ever opened: a note may come from anywhere, and an address
+/// such as `file:` could start a program.
+Future<bool> openLink(String address) async {
+  final uri = webAddress(address);
+  if (uri == null) return false;
+  try {
+    return await _channel.invokeMethod<bool>('open', uri.toString()) ?? false;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
+  }
+}
+
+/// [address] if it leads to a web page or a mailbox, otherwise null.
+Uri? webAddress(String address) {
+  final uri = Uri.tryParse(address.startsWith('www.') ? 'https://$address' : address);
+  return switch (uri?.scheme) {
+    'http' || 'https' when uri!.host.isNotEmpty => uri,
+    'mailto' when uri!.path.isNotEmpty => uri,
+    _ => null,
+  };
+}
+
+bool? _dark;
+
+/// Gives the frame of the window the same theme as the app.
+void useDarkFrame(bool dark) {
+  if (!Platform.isWindows || dark == _dark) return;
+  _dark = dark;
+  _channel.invokeMethod<void>('dark', dark).catchError((_) {});
+}

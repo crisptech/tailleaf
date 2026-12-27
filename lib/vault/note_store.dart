@@ -1,0 +1,49 @@
+import '../sync/sync_state.dart';
+import 'note_index.dart';
+import 'vault.dart';
+
+/// What the screens need from the notes folder.
+abstract interface class NoteStore {
+  /// Fires after the files were changed by another program or another device.
+  Stream<void> get changes;
+
+  Future<List<NoteSummary>> list();
+  Future<List<NoteSummary>> search(String query);
+
+  /// Compares the files with the index. True if anything changed.
+  Future<bool> refresh();
+  Future<OpenNote> open(String path);
+  Future<OpenNote> create(String text);
+  Future<SaveResult> save(OpenNote note, String text);
+  Future<OpenNote> nameAfterTitle(OpenNote note);
+  Future<String> delete(String path);
+  Future<String> restore(String trashed, String path);
+
+  /// The deleted notes, the last one first.
+  Future<List<TrashedNote>> trash();
+  Future<void> stop();
+
+  /// Null if this store does not sync.
+  SyncControl? get sync;
+}
+
+/// What the screens need from sync.
+abstract interface class SyncControl {
+  /// Null until sync has started.
+  SyncState? get state;
+  Stream<SyncState> get states;
+
+  /// Makes this device ready to pair, and ends that.
+  Future<void> openPairing();
+  Future<void> closePairing();
+  Future<void> showCode();
+  Future<void> hideCode();
+
+  /// Pairs with the device that shows [code]. Returns the name of that device.
+  Future<String> enterCode(String code);
+  Future<void> removeDevice(String id);
+
+  /// The app came to the front, or left it.
+  Future<void> wake();
+  Future<void> sleep();
+}

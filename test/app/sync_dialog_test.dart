@@ -1,0 +1,125 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tailleaf/app/sync_dialog.dart';
+import 'package:tailleaf/design/theme.dart';
+import 'package:tailleaf/sync/sync_state.dart';
+import 'package:tailleaf/vault/note_store.dart';
+import 'package:tailleaf/vault/vault.dart';
+
+class FakeSync implements SyncControl {
+  @override
+  SyncState? state = const SyncState();
+  final _states = StreamController<SyncState>.broadcast(sync: true);
+  @override
+  Stream<SyncState> get states => _states.stream;
+  final calls = <String>[];
+  String? refuse;
+
+  void put(SyncState next) => _states.add(state = next);
+
+  @override
+  Future<void> openPairing() async => calls.add('open');
+  @override
+  Future<void> closePairing() async => calls.add('close');
+  @override
+  Future<void> showCode() async =>
+      put(SyncState(code: 'ABCD-EFGH-JKMN', codeEnds: DateTime(2026, 1, 1, 14, 30)));
+  @override
+  Future<void> hideCode() async => put(const SyncState());
+  @override
+  Future<String> enterCode(String code) async {
+    calls.add(code);
+    if (refuse != null) throw VaultException(refuse!);
+    put(const SyncState(devices: [phone]));
+    return 'Phone';
+  }
+
+  @override
+  Future<void> removeDevice(String id) async {
+    calls.add('remove $id');
+    put(const SyncState());
+  }
+
+  @override
+  Future<void> wake() async {}
+  @override
+  Future<void> sleep() async {}
+}
+
+const phone = DeviceState(id: 'x', name: 'Phone', mobile: true, connected: true, left: 0);
+
+void main() {
+  late FakeSync sync;
+
+  Future<void> start(WidgetTester tester, Size size) async {
+    tester.view
+      ..physicalSize = size
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    sync = FakeSync();
+    await tester.pumpWidget(MaterialApp(
+      theme: themeFor(Brightness.light),
+      home: Scaffold(body: SyncDialog(sync: sync)),
+    ));
+    await tester.pumpAndSettle();
+  }
+
+  for (final size in [const Size(1100, 700), const Size(320, 480)]) {
+    testWidgets('pairing works at ${size.width.round()} pixels wide', (tester) async {
+      await start(tester, size);
+      await tester.tap(find.text('Show a code'));
+      await tester.pumpAndSettle();
+      expect(find.text('ABCD-EFGH-JKMN'), findsOneWidget);
+      await tester.ensureVisible(find.text('Cancel code'));
+      await tester.tap(find.text('Cancel code'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Enter a code'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'abcdefghjkmn99');
+      expect(find.text('ABCD-EFGH-JKMN'), findsOneWidget);
+      sync.refuse = 'That code is not right.';
+      await tester.tap(find.text('Pair'));
+      await tester.pumpAndSettle();
+      expect(find.text('That code is not right.'), findsOneWidget);
+      sync.refuse = null;
+      await tester.tap(find.text('Pair'));
+      await tester.pumpAndSettle();
+      expect(sync.calls, contains('ABCD-EFGH-JKMN'));
+      expect(find.text('Paired with Phone.'), findsOneWidget);
+      expect(find.text('Connected, up to date'), findsOneWidget);
+
+      await tester.ensureVisible(find.byIcon(Icons.close));
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Stop syncing'));
+      await tester.pumpAndSettle();
+      expect(sync.calls, contains('remove x'));
+      await tester.pumpWidget(const SizedBox());
+      expect(sync.calls.last, 'close', reason: 'nothing stays open');
+    });
+  }
+
+  testWidgets('says what to do without Tailscale', (tester) async {
+    await start(tester, const Size(400, 700));
+    sync.put(const SyncState(network: false));
+    await tester.pumpAndSettle();
+    expect(find.text('Tailscale is not connected'), findsOneWidget);
+    expect(find.text('Show a code'), findsNothing);
+  });
+
+  test('one line sums it up', () {
+    expect(SyncButton.summary(const SyncState()), 'Sync with another device');
+    expect(SyncButton.summary(const SyncState(devices: [phone])), 'In sync with Phone');
+    expect(SyncButton.summary(const SyncState(network: false, devices: [phone])),
+        contains('Tailscale is not connected'));
+    expect(SyncButton.words(const SyncState()), isNull);
+    expect(SyncButton.words(const SyncState(devices: [phone])), 'in sync');
+    expect(SyncButton.words(const SyncState(network: false, devices: [phone])), 'Tailscale is off');
+    const away = DeviceState(id: 'x', name: 'Laptop', mobile: false, connected: false, left: 0);
+    expect(SyncButton.words(const SyncState(devices: [away])), 'not connected');
+    expect(SyncButton.words(const SyncState(devices: [phone, away])), 'in sync with Phone');
+  });
+}

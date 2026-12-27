@@ -1,0 +1,308 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:tailleaf/sync/pairing_code.dart';
+import 'package:tailleaf/sync/sync_engine.dart';
+import 'package:tailleaf/sync/sync_state.dart';
+import 'package:tailleaf/vault/vault.dart';
+import 'package:tailleaf/vault/vault_service.dart';
+
+/// Two complete apps without screens, connected over real sockets on this computer.
+void main() {
+  late Directory home;
+  final running = <VaultService>{};
+  final port = 48000 + Random().nextInt(8000);
+
+  setUp(() => home = Directory.systemTemp.createTempSync('tailleaf-test-'));
+  tearDown(() async {
+    for (final s in running) {
+      await s.stop();
+    }
+    running.clear();
+    home.deleteSync(recursive: true);
+  });
+
+  Future<VaultService> start(String name, {bool mobile = false, String? shown}) async {
+    final service = await VaultService.start(
+      root: p.join(home.path, name),
+      indexFile: p.join(home.path, '$name.db'),
+      sync: SyncSetup(
+        bookFile: p.join(home.path, '$name-sync.db'),
+        name: name,
+        mobile: mobile,
+        address: '127.0.0.1',
+        shownAddress: shown,
+        port: port,
+      ),
+    );
+    running.add(service);
+    await service.refresh();
+    return service;
+  }
+
+  Future<void> stop(VaultService service) async {
+    running.remove(service);
+    await service.stop();
+  }
+
+  Future<void> until(FutureOr<bool> Function() done, String what) async {
+    final watch = Stopwatch()..start();
+    while (!await done()) {
+      if (watch.elapsed > const Duration(seconds: 15)) fail('Waited too long: $what');
+      await Future<void>.delayed(const Duration(milliseconds: 3));
+    }
+  }
+
+  Future<SyncState> state(VaultService s, bool Function(SyncState) good, String what) async {
+    await until(() => s.sync!.state != null && good(s.sync!.state!), what);
+    return s.sync!.state!;
+  }
+
+  Future<String> code(VaultService s) async {
+    await s.sync!.openPairing();
+    await s.sync!.showCode();
+    return (await state(s, (x) => x.code != null, 'code')).code!;
+  }
+
+  Future<void> pair(VaultService shows, VaultService types) async {
+    final text = await code(shows);
+    await types.sync!.openPairing();
+    await types.sync!.enterCode(text);
+    await state(shows, (x) => x.anyConnected, 'connected');
+    await state(types, (x) => x.anyConnected, 'connected');
+  }
+
+  File file(String device, String path) => File(p.join(home.path, device, path));
+
+  String? read(String device, String path) {
+    try {
+      return file(device, path).readAsStringSync();
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  test('a code says where the device is', () {
+    final random = Random(1);
+    final mine = InternetAddress('100.101.102.103');
+    for (var i = 0; i < 2000; i++) {
+      final other = InternetAddress(
+          '100.${64 + random.nextInt(64)}.${random.nextInt(256)}.${random.nextInt(256)}');
+      final step = random.nextInt(4);
+      final made = PairingCode.make(other, step);
+      final text = '$made';
+      expect(text, matches(RegExp(r'^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){2}$')));
+      final back = PairingCode.read(' ${text.toLowerCase().replaceAll('0', 'o')} ')!;
+      expect(back.address(mine), other);
+      expect(back.portStep, step);
+      expect(back.secret, made.secret);
+    }
+    expect(PairingCode.read('ABCD-EFGH'), isNull);
+  });
+
+  test('pairs, sends notes both ways, and each save at once', () async {
+    final pc = await start('PC');
+    final phone = await start('Phone', mobile: true);
+    await pc.create('from the PC');
+    final note = await phone.create('from the phone');
+    await phone.nameAfterTitle(note);
+    await pair(pc, phone);
+    expect(pc.sync!.state!.devices.single.name, 'Phone');
+    expect(phone.sync!.state!.devices.single.name, 'PC');
+    expect(pc.sync!.state!.code, isNull, reason: 'a code works once');
+    await until(() async => (await pc.list()).length == 2 && (await phone.list()).length == 2, 'all');
+
+    var open = await pc.open('from the phone.md');
+    final delays = <double>[];
+    for (var i = 0; i < 30; i++) {
+      final watch = Stopwatch()..start();
+      open = (await pc.save(open, 'from the phone, edit $i')).note;
+      await until(() => read('Phone', open.path) == open.content.text, 'edit $i');
+      delays.add(watch.elapsedMicroseconds / 1000);
+    }
+    delays.sort();
+    // ignore: avoid_print
+    print('from save to file on the other device: median ${delays[15]} ms, worst ${delays.last} ms');
+    expect(delays[15], lessThan(200));
+  });
+
+  test('changes made apart are joined after a restart', () async {
+    var pc = await start('PC');
+    final phone = await start('Phone', mobile: true);
+    final note = await pc.create('- milk');
+    await pair(phone, pc);
+    await until(() => read('Phone', note.path) == '- milk', 'first');
+    await stop(pc);
+    await state(phone, (x) => !x.anyConnected, 'noticed');
+    await phone.save(await phone.open(note.path), '- milk\n- tea');
+    file('PC', note.path).writeAsStringSync('- oat milk');
+    pc = await start('PC');
+    await until(
+        () =>
+            read('PC', note.path) == '- oat milk\n- tea' &&
+            read('Phone', note.path) == '- oat milk\n- tea',
+        'joined');
+  });
+
+  test('only the right code pairs, and five wrong ones end it', () async {
+    final pc = await start('PC');
+    final other = await start('Other');
+    final right = await code(pc);
+    await other.sync!.openPairing();
+    final wrong = right.replaceRange(13, 14, right[13] == '0' ? '1' : '0');
+    for (var i = 0; i < 5; i++) {
+      await expectLater(other.sync!.enterCode(wrong), throwsA(isA<VaultException>()));
+    }
+    await expectLater(
+        other.sync!.enterCode(right),
+        throwsA(isA<VaultException>()
+            .having((e) => e.message, 'message', contains('no longer valid'))));
+    expect(pc.sync!.state!.devices, isEmpty);
+    expect(other.sync!.state!.devices, isEmpty);
+  });
+
+  test('without a device or an open pairing screen there is no open port', () async {
+    final pc = await start('PC');
+    Future<bool> open() async {
+      try {
+        (await Socket.connect('127.0.0.1', port)).destroy();
+        return true;
+      } on SocketException {
+        return false;
+      }
+    }
+
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(await open(), isFalse);
+    await pc.sync!.openPairing();
+    expect(await open(), isTrue);
+    await pc.sync!.closePairing();
+    await until(() async => !await open(), 'closed again');
+  });
+
+  test('a removed device gets nothing more', () async {
+    final pc = await start('PC');
+    final phone = await start('Phone', mobile: true);
+    await pair(pc, phone);
+    await pc.sync!.removeDevice(pc.sync!.state!.devices.single.id);
+    await pc.create('secret');
+    final said = await state(phone, (x) => x.devices.single.problem != null, 'told');
+    expect(said.anyConnected, isFalse);
+    expect(said.devices.single.problem, contains('Pair them again'));
+    expect(await phone.list(), isEmpty);
+  });
+
+  test('strangers and garbage do no harm', () async {
+    final pc = await start('PC');
+    final phone = await start('Phone', mobile: true);
+    await pc.create('my text');
+    await pair(pc, phone);
+    final random = Random(2);
+    for (var i = 0; i < 30; i++) {
+      final socket = await Socket.connect('127.0.0.1', port);
+      socket.add(Uint8List.fromList(switch (i % 3) {
+        0 => [for (var n = random.nextInt(400); n >= 0; n--) random.nextInt(256)],
+        1 => [0, 0, 0, 40, ...'{"app":"tailleaf","protocol":1,"id":"x"}'.codeUnits],
+        _ => [0xFF, 0xFF, 0xFF, 0xFF],
+      }));
+      unawaited(socket.flush().catchError((_) {}));
+      final heard = <int>[];
+      await socket
+          .listen(heard.addAll, onError: (_) {})
+          .asFuture<void>()
+          .timeout(const Duration(milliseconds: 60), onTimeout: () {})
+          .catchError((_) {});
+      socket.destroy();
+      expect(String.fromCharCodes(heard), isNot(contains('my text')));
+    }
+    final note = await phone.create('still works');
+    await until(() => read('PC', note.path) == 'still works', 'still works');
+  });
+
+  test('a line that breaks and changes bits loses and damages nothing', () async {
+    final random = Random(3);
+    var honest = false;
+    var cuts = 0, lies = 0;
+    final lines = <Socket>{};
+    final proxy = await ServerSocket.bind('127.0.0.2', port);
+    proxy.listen((near) async {
+      final far = await Socket.connect('127.0.0.1', port);
+      lines.addAll([near, far]);
+      void end() {
+        near.destroy();
+        far.destroy();
+      }
+
+      void carry(Socket from, Socket to) => from.listen((data) {
+            if (!honest && random.nextInt(6) == 0) {
+              cuts++;
+              return end();
+            }
+            if (!honest && random.nextInt(6) == 0) {
+              lies++;
+              data = Uint8List.fromList(data);
+              data[random.nextInt(data.length)] ^= 1 << random.nextInt(8);
+            }
+            to.add(data);
+          }, onDone: end, onError: (_) => end());
+      unawaited(near.done.catchError((_) {}));
+      unawaited(far.done.catchError((_) {}));
+      carry(near, far);
+      carry(far, near);
+    });
+    final pc = await start('PC', shown: '127.0.0.2');
+    final phone = await start('Phone', mobile: true);
+    honest = true;
+    final note = await pc.create('start');
+    await pair(pc, phone);
+    await until(() => read('Phone', note.path) == 'start', 'first');
+    honest = false;
+    final must = <String>{};
+    for (var i = 0; i < 150; i++) {
+      final service = i.isEven ? pc : phone;
+      final open = await service.open(note.path);
+      must.add('w$i');
+      final lines = open.content.text.split('\n')..insert(random.nextInt(3) == 0 ? 0 : 1, 'w$i');
+      await service.save(open, lines.join('\n'));
+      if (i % 10 == 0) must.add('n$i');
+      if (i % 10 == 0) await service.create('n$i');
+      await Future<void>.delayed(Duration(milliseconds: random.nextInt(80)));
+    }
+    honest = true;
+    await until(() async {
+      final a = await pc.list(), b = await phone.list();
+      return a.length == 16 &&
+          b.length == 16 &&
+          a.every((n) => read('PC', n.path) == read('Phone', n.path));
+    }, 'the same on both');
+    final all = [for (final n in await pc.list()) read('PC', n.path)!].join('\n');
+    final have = {for (final m in RegExp(r'[wn]\d+').allMatches(all)) m[0]!};
+    expect(must.difference(have), isEmpty);
+    // ignore: avoid_print
+    print('$cuts cuts, $lies changed messages, ${must.length} texts, 0 lost');
+    expect(cuts + lies, greaterThan(0));
+    for (final line in lines) {
+      line.destroy();
+    }
+    await proxy.close();
+  });
+
+  test('1,000 notes arrive', () async {
+    final pc = await start('PC');
+    final folder = Directory(p.join(home.path, 'PC'));
+    for (var i = 0; i < 1000; i++) {
+      File(p.join(folder.path, 'Note $i.md')).writeAsStringSync('# Note $i\n\n${'text $i ' * 200}');
+    }
+    await pc.refresh();
+    final phone = await start('Phone', mobile: true);
+    final watch = Stopwatch()..start();
+    await pair(pc, phone);
+    await until(() async => (await phone.list()).length == 1000, '1,000 notes');
+    // ignore: avoid_print
+    print('1,000 notes in ${watch.elapsedMilliseconds} ms');
+  });
+}

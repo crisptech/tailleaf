@@ -1,0 +1,271 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:path/path.dart' as p;
+
+import '../sync/sync_engine.dart';
+import '../sync/sync_state.dart';
+import 'note_index.dart';
+import 'note_store.dart';
+import 'vault.dart';
+
+/// Runs a [Vault] in its own isolate, so that a slow disk never freezes the
+/// window. Calls run one at a time, in the order they were made. Sync runs there
+/// too, between the calls.
+class VaultService implements NoteStore {
+  VaultService._(this._isolate, this._commands, this._replies, bool syncs) {
+    if (syncs) _sync = _Sync(this);
+    _subscription = _replies.listen(_receive);
+  }
+
+  static Future<VaultService> start({
+    required String root,
+    required String indexFile,
+    SyncSetup? sync,
+  }) async {
+    final ready = ReceivePort();
+    final replies = ReceivePort();
+    final isolate = await Isolate.spawn(
+      _main,
+      (root, indexFile, sync, ready.sendPort, replies.sendPort),
+      debugName: 'vault',
+    );
+    final first = await ready.first;
+    if (first is! SendPort) {
+      replies.close();
+      isolate.kill();
+      throw first is VaultException ? first : VaultException('$first');
+    }
+    return VaultService._(isolate, first, replies, sync != null);
+  }
+
+  final Isolate _isolate;
+  final SendPort _commands;
+  final ReceivePort _replies;
+  late final StreamSubscription<Object?> _subscription;
+  final _waiting = <int, Completer<Object?>>{};
+  final _changes = StreamController<void>.broadcast();
+  var _next = 0;
+
+  _Sync? _sync;
+
+  @override
+  SyncControl? get sync => _sync;
+
+  @override
+  Stream<void> get changes => _changes.stream;
+
+  void _receive(Object? message) {
+    switch (message) {
+      case (final int id, final Object? value, null, null):
+        _waiting.remove(id)?.complete(value);
+      case (final int id, _, final Object error, final StackTrace? stack):
+        _waiting.remove(id)?.completeError(error, stack);
+      case final SyncState state:
+        _sync!._receive(state);
+      case null:
+        _changes.add(null);
+    }
+  }
+
+  /// [work] takes the [Vault] or the [SyncEngine].
+  Future<T> _call<T>(Function work) async {
+    final id = _next++;
+    final done = Completer<Object?>();
+    _waiting[id] = done;
+    _commands.send((id, work));
+    return await done.future as T;
+  }
+
+  // Static helpers, so that the closures sent over hold only their arguments.
+  static List<NoteSummary> Function(Vault) _search(String query) =>
+      (vault) => vault.search(query);
+  static OpenNote Function(Vault) _open(String path) => (vault) => vault.open(path);
+  static OpenNote Function(Vault) _create(String text) => (vault) => vault.create(text);
+  static SaveResult Function(Vault) _save(OpenNote note, String text) =>
+      (vault) => vault.save(note, text);
+  static OpenNote Function(Vault) _name(OpenNote note) =>
+      (vault) => vault.nameAfterTitle(note);
+  static String Function(Vault) _delete(String path) => (vault) => vault.delete(path);
+  static String Function(Vault) _restore(String trashed, String path) =>
+      (vault) => vault.restore(trashed, path);
+  static List<NoteSummary> _list(Vault vault) => vault.list();
+  static List<TrashedNote> _trash(Vault vault) => vault.trash();
+  static bool _refresh(Vault vault) => vault.refresh();
+  static void _close(Vault vault) => vault.close();
+
+  @override
+  Future<List<NoteSummary>> list() => _call(_list);
+  @override
+  Future<List<TrashedNote>> trash() => _call(_trash);
+  @override
+  Future<List<NoteSummary>> search(String query) => _call(_search(query));
+  @override
+  Future<bool> refresh() => _call(_refresh);
+  @override
+  Future<OpenNote> open(String path) => _call(_open(path));
+  @override
+  Future<OpenNote> create(String text) => _call(_create(text));
+  @override
+  Future<SaveResult> save(OpenNote note, String text) => _call(_save(note, text));
+  @override
+  Future<OpenNote> nameAfterTitle(OpenNote note) => _call(_name(note));
+  @override
+  Future<String> delete(String path) => _call(_delete(path));
+  @override
+  Future<String> restore(String trashed, String path) => _call(_restore(trashed, path));
+
+  @override
+  Future<void> stop() async {
+    await _call(_close);
+    await _subscription.cancel();
+    _replies.close();
+    await _changes.close();
+    await _sync?._states.close();
+    _isolate.kill(priority: Isolate.immediate);
+  }
+
+  static void _main((String, String, SyncSetup?, SendPort, SendPort) setup) {
+    final (root, indexFile, sync, ready, replies) = setup;
+    final Vault vault;
+    try {
+      vault = Vault(Directory(root), File(indexFile));
+    } catch (e) {
+      ready.send(VaultException('The notes folder cannot be used: $e'));
+      return;
+    }
+    final commands = ReceivePort();
+    ready.send(commands.sendPort);
+
+    SyncEngine? engine;
+    Timer? soon;
+    void startSync() {
+      if (sync == null || engine != null) return;
+      try {
+        engine = SyncEngine(
+          vault,
+          sync,
+          // Many notes may arrive at once.
+          onNotes: () => soon ??= Timer(const Duration(milliseconds: 80), () {
+            soon = null;
+            replies.send(null);
+          }),
+          onState: replies.send,
+        );
+        replies.send(engine!.state);
+      } catch (e) {
+        replies.send(SyncState(problem: 'Sync cannot start: $e'));
+      }
+    }
+
+    // Programs often write a file in several steps, so wait until it is quiet.
+    Timer? quiet;
+    void changed() {
+      quiet?.cancel();
+      quiet = Timer(const Duration(milliseconds: 250), () {
+        try {
+          if (vault.refresh()) replies.send(null);
+          engine?.replica.scan();
+        } catch (_) {
+          // The folder is gone for now. The next change tries again.
+        }
+      });
+    }
+
+    StreamSubscription<FileSystemEvent>? watching;
+    try {
+      watching = Directory(root)
+          .watch(recursive: true)
+          .listen((event) {
+        // Our own temporary files, and the settings of other programs.
+        final path = p.relative(event.path, from: root);
+        if (!p.split(path).any((part) => part.startsWith('.') && part != '.')) changed();
+      }, onError: (_) => changed());
+    } on FileSystemException {
+      // Without watching, changes show up at the next start.
+    }
+
+    void failed(int id, Object error, StackTrace stack) => replies.send(
+        (id, null, error is VaultException ? error : VaultException('$error'), stack));
+
+    commands.listen((message) async {
+      final (int id, Function work) = message as (int, Function);
+      if (work is FutureOr<Object?> Function(SyncEngine)) {
+        try {
+          if (engine == null) throw const VaultException('Sync has not started yet.');
+          replies.send((id, await work(engine!), null, null));
+        } catch (error, stack) {
+          failed(id, error, stack);
+        }
+        return;
+      }
+      if (identical(work, _close)) {
+        quiet?.cancel();
+        soon?.cancel();
+        unawaited(watching?.cancel());
+        commands.close();
+        await engine?.stop();
+      }
+      try {
+        final value = (work as Object? Function(Vault))(vault);
+        replies.send((id, value, null, null));
+      } catch (error, stack) {
+        failed(id, error, stack);
+      }
+      try {
+        // Other devices get what this call changed.
+        if (!identical(work, _close)) engine?.replica.scan();
+      } catch (_) {
+        // The next call or change tries again.
+      }
+      // Sync needs to know the files as they are now.
+      if (identical(work, _refresh)) startSync();
+    });
+  }
+}
+
+class _Sync implements SyncControl {
+  _Sync(this._service);
+
+  final VaultService _service;
+  final _states = StreamController<SyncState>.broadcast();
+
+  @override
+  SyncState? state;
+
+  @override
+  Stream<SyncState> get states => _states.stream;
+
+  void _receive(SyncState next) {
+    state = next;
+    if (!_states.isClosed) _states.add(next);
+  }
+
+  static Future<String> Function(SyncEngine) _enter(String code) =>
+      (engine) => engine.enterCode(code);
+  static void Function(SyncEngine) _remove(String id) => (engine) => engine.remove(id);
+  static Future<void> _open(SyncEngine engine) => engine.openPairing();
+  static void _close(SyncEngine engine) => engine.closePairing();
+  static void _show(SyncEngine engine) => engine.showCode();
+  static void _hide(SyncEngine engine) => engine.hideCode();
+  static void _wake(SyncEngine engine) => engine.wake();
+  static void _sleep(SyncEngine engine) => engine.sleep();
+
+  @override
+  Future<void> openPairing() => _service._call(_open);
+  @override
+  Future<void> closePairing() => _service._call(_close);
+  @override
+  Future<void> showCode() => _service._call(_show);
+  @override
+  Future<void> hideCode() => _service._call(_hide);
+  @override
+  Future<String> enterCode(String code) => _service._call(_enter(code));
+  @override
+  Future<void> removeDevice(String id) => _service._call(_remove(id));
+  @override
+  Future<void> wake() => _service._call(_wake);
+  @override
+  Future<void> sleep() => _service._call(_sleep);
+}

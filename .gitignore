@@ -1,0 +1,56 @@
+# Secrets
+.env*
+!.env.example
+*.key
+*.pem
+*.jks
+*.keystore
+key.properties
+credentials*
+
+# Flutter and Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+*.symbols
+*.map.json
+
+# Android
+/android/.gradle/
+/android/local.properties
+/android/captures/
+**/android/app/debug
+**/android/app/profile
+**/android/app/release
+*.apk
+*.aab
+
+# Windows
+/windows/flutter/ephemeral/
+
+# Build output
+dist/
+out/
+
+# Python
+__pycache__/
+
+# Benchmarks: generated notes and scratch profiles (results are tracked)
+/bench/corpus/
+/bench/work/
+
+# Local scratch
+/scratch/
+.cache/
+
+# Editor and OS
+.idea/
+.vscode/
+*.iml
+*.log
+.DS_Store
+Thumbs.db

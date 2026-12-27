@@ -1,0 +1,1 @@
+{"first index":{"runs":1,"p50_ms":5549.336,"p95_ms":5549.336},"notes":10000,"look for changes":{"runs":10,"p50_ms":848.753,"p95_ms":919.424},"list":{"runs":20,"p50_ms":26.18,"p95_ms":28.622},"search, per letter":{"runs":295,"p50_ms":51.772,"p95_ms":70.693},"open a note":{"runs":100,"p50_ms":0.228,"p95_ms":0.331},"save a note":{"runs":100,"p50_ms":7.933,"p95_ms":9.608}}
