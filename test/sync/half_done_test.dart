@@ -3,7 +3,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:sqlite3/sqlite3.dart';
+import 'package:tailleaf/vault/note_index.dart' show openDatabase;
 import 'package:tailleaf/sync/sync_book.dart';
 
 import 'devices.dart';
@@ -18,10 +18,7 @@ void main() {
   Dev dev(String name) =>
       Dev(name, Directory(p.join(temp.path, name))..createSync(recursive: true));
 
-  List<String> trash(Dev d) {
-    final folder = Directory(p.join(d.home.path, 'notes', '.trash'));
-    return folder.existsSync() ? [for (final f in folder.listSync()) p.basename(f.path)] : [];
-  }
+  List<String> trash(Dev d) => [for (final (path, _) in d.vault.files.trash()) path];
 
   /// Like [settle], but looks after every message whether a note is missing.
   Future<void> watch(Wire wire, Random random, Set<String> all) async {
@@ -55,7 +52,7 @@ void main() {
       first.cut();
       phone.stop();
       // The files are there, the book does not know the last ones.
-      final book = sqlite3.open(p.join(phone.home.path, 'sync.db'));
+      final book = openDatabase(File(p.join(phone.home.path, 'sync.db')), phone.keys?.book);
       book.execute('DELETE FROM notes WHERE rowid IN '
           '(SELECT rowid FROM notes ORDER BY rowid DESC LIMIT ${1 + random.nextInt(3)})');
       book.close();

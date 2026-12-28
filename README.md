@@ -30,6 +30,7 @@ phones for long yet. Keep a copy of notes that matter.**
 - On Windows, closing the window keeps Tailleaf running as an icon next to the clock, so notes go on syncing.
   Click the icon to open it, right-click it for a new note or to quit. **Settings, Keep running when closed**
   switches this off.
+- Encrypt the notes on a device with a passphrase, if you like. See [Encrypted notes](#encrypted-notes).
 - Light and dark theme.
 
 | Key | Does |
@@ -38,6 +39,7 @@ phones for long yet. Keep a copy of notes that matter.**
 | Ctrl+F | Search. Enter opens the first result, Esc clears |
 | Ctrl+B, Ctrl+I | Bold, italic |
 | Ctrl+/ | Show or hide the Markdown |
+| Ctrl+L | Lock encrypted notes |
 | Ctrl+, | Settings |
 
 Tables and pictures are shown as they are typed.
@@ -77,6 +79,31 @@ Tailleaf is not affiliated with or endorsed by Tailscale.
 That is needed once. The line below the notes then says whether the devices are in sync. More devices can be added
 the same way; pair each one with each other one.
 
+## Encrypted notes
+
+**Settings, Encryption, Encrypt notes** encrypts everything Tailleaf keeps on this device: text, titles, file
+names, the search index, what it remembers about syncing, and deleted notes. From then on it asks for your
+passphrase when it starts.
+
+- Each device is encrypted on its own, with its own passphrase and key. Turn it on for all of them. They go on
+  syncing without being paired again.
+- You get a recovery key. It opens the notes on this device if you forget the passphrase. Keep it in a
+  password manager or on paper. Without both, nobody can open this device's copy of the notes.
+- The notes lock when you quit, when the computer sleeps, and with Ctrl+L or the lock below the notes. The
+  phone locks 5 minutes after you leave the app. Locked notes do not sync. Closing the window on Windows does
+  not lock them if Tailleaf goes on next to the clock.
+- Other programs cannot open encrypted notes. The files are in the folder `Encrypted`. Back them up together
+  with `Tailleaf.key`, which is locked with your passphrase.
+- **Turn off** makes Markdown files of all notes again.
+
+What it does not do: readable copies from before can remain in backups, and on the disk until it is written
+over. It does not protect against a harmful program that runs while the notes are open. The number of
+notes, their sizes and when they were changed can still be seen.
+
+The notes are encrypted with XChaCha20-Poly1305 and the passphrase is stretched with Argon2id, both from
+[libsodium](https://libsodium.org). The index is encrypted by
+[SQLite3 Multiple Ciphers](https://utelle.github.io/SQLite3MultipleCiphers/).
+
 ## Good to know
 
 - Both devices have to be on at the same time to exchange notes, because no server keeps them.
@@ -95,8 +122,8 @@ the same way; pair each one with each other one.
 - It listens only on the Tailscale address, and only if a device is paired or the pairing screen is open.
 - Tailscale encrypts the connection. On top of that, paired devices prove to each other with a secret
   key who they are, so other computers in the same Tailscale network cannot read notes.
-- The files on the disk are not encrypted by the app. Phones encrypt their storage. The settings on
-  Windows say whether the drive is encrypted.
+- The notes on the disk are readable files unless you [encrypt them](#encrypted-notes). Phones encrypt their
+  storage. The settings on Windows say whether the drive is encrypted.
 - Android does not copy the notes into its cloud backup.
 
 ## Speed so far
@@ -107,7 +134,7 @@ On Windows, with the same 1,000 notes in each app:
 |---|---|---|---|
 | Note on screen after start | 0.31 s | 0.63 s | 5.4 s |
 | Memory | 59 MB | 201 MB | 652 MB |
-| Size on disk | 29 MB | 384 MB | 694 MB |
+| Size on disk | 31 MB | 384 MB | 694 MB |
 
 From saving a note to the finished file on another device it takes about 25 ms on one computer. Over a
 real network, its delay comes on top.
@@ -116,8 +143,9 @@ How it is measured, what is not measured yet, and more numbers: [docs/bench](doc
 
 ## Build from source
 
-Needs [Flutter](https://flutter.dev) 3.50, Visual Studio with C++ for Windows, and the Android SDK
-for Android.
+Needs [Flutter](https://flutter.dev) 3.50, Visual Studio with C++ for Windows, and the Android SDK with
+its NDK for Android. The Android build also needs `make` and `bash` on the `PATH`. On Windows, the NDK
+(`prebuilt\windows-x86_64\bin`) and Git (`bin`) have them, and `tool/release.ps1` finds them by itself.
 
 ```powershell
 flutter test

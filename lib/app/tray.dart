@@ -20,11 +20,14 @@ class Tray {
   /// What the icon says now. Null if it is not there.
   String? _said;
 
+  bool _locked = false;
+
   /// Nothing is shown before the first call: the icon must not cost start time.
   bool _started = false;
 
-  void follow(SyncControl? sync) {
+  void follow(SyncControl? sync, {bool locked = false}) {
     _started = true;
+    _locked = locked;
     _states?.cancel();
     _sync = sync;
     _states = sync?.states.listen((_) => _update());
@@ -33,7 +36,7 @@ class Tray {
 
   void _update() {
     if (!_started) return;
-    final words = SyncButton.words(_sync?.state);
+    final words = _locked ? 'locked' : SyncButton.words(_sync?.state);
     final text = !_settings.tray
         ? null
         : words == null

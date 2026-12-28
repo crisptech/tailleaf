@@ -9,6 +9,7 @@ import 'package:tailleaf/sync/pairing_code.dart';
 import 'package:tailleaf/sync/sync_engine.dart';
 import 'package:tailleaf/sync/sync_state.dart';
 import 'package:tailleaf/update/updater.dart';
+import 'package:tailleaf/vault/key_file.dart';
 import 'package:tailleaf/vault/vault.dart';
 import 'package:tailleaf/vault/vault_service.dart';
 
@@ -18,7 +19,21 @@ import '../update/maker.dart';
 void main() {
   late Directory home;
   final running = <VaultService>{};
-  final port = 48000 + Random().nextInt(8000);
+  // Windows sets ranges of ports aside for virtual machines, others each time.
+  late int port;
+  setUpAll(() async {
+    for (;;) {
+      port = 48000 + Random().nextInt(8000);
+      try {
+        for (var step = 0; step < 4; step++) {
+          await (await ServerSocket.bind(InternetAddress.loopbackIPv4, port + step)).close();
+        }
+        return;
+      } on SocketException {
+        // Try others.
+      }
+    }
+  });
 
   setUp(() => home = Directory.systemTemp.createTempSync('tailleaf-test-'));
   tearDown(() async {
@@ -29,8 +44,10 @@ void main() {
     home.deleteSync(recursive: true);
   });
 
-  Future<VaultService> start(String name, {bool mobile = false, String? shown, UpdateSetup? update}) async {
+  Future<VaultService> start(String name,
+      {bool mobile = false, String? shown, UpdateSetup? update, String? secret}) async {
     final service = await VaultService.start(
+      secret: secret,
       root: p.join(home.path, name),
       indexFile: p.join(home.path, '$name.db'),
       sync: SyncSetup(
@@ -150,6 +167,60 @@ void main() {
             read('PC', note.path) == '- oat milk\n- tea' &&
             read('Phone', note.path) == '- oat milk\n- tea',
         'joined');
+  });
+
+  test('one device is encrypted, locked and back again, and sync needs no new pairing', () async {
+    const passphrase = 'correct horse battery';
+    var pc = await start('PC');
+    final phone = await start('Phone', mobile: true);
+    for (var i = 0; i < 20; i++) {
+      await pc.create('note $i');
+    }
+    await pair(pc, phone);
+    Future<void> same(String what) => until(() async {
+          final texts = <Set<String>>[];
+          for (final s in [pc, phone]) {
+            texts.add({});
+            for (final n in await s.list()) {
+              try {
+                texts.last.add('${n.path} ${(await s.open(n.path)).content.text}');
+              } on VaultException {
+                // Deleted since it was listed. Every other note has to be there at any moment.
+                if (n.path != 'Untitled 2.md') rethrow;
+                return false;
+              }
+            }
+          }
+          return texts[0].length == texts[1].length && texts[0].containsAll(texts[1]);
+        }, what);
+    await same('first');
+
+    final place = VaultPlace(
+        root: p.join(home.path, 'PC'),
+        index: p.join(home.path, 'PC.db'),
+        book: p.join(home.path, 'PC-sync.db'));
+    await stop(pc);
+    await VaultService.encrypt(place, passphrase);
+    // Written while the other one is locked.
+    final open = await phone.open('Untitled.md');
+    await phone.save(open, 'changed on the phone');
+    await phone.create('new on the phone');
+    await phone.delete('Untitled 2.md');
+    await expectLater(start('PC'), throwsA(isA<VaultLocked>()));
+    pc = await start('PC', secret: passphrase);
+    expect((await pc.list()).length, 20, reason: 'before the phone is there');
+    await same('after encrypting');
+    expect(await pc.list(), hasLength(20));
+    expect((await pc.open('Untitled.md')).content.text, 'changed on the phone');
+    expect(Directory(place.root).listSync(recursive: true).where((f) => f.path.endsWith('.md')), isEmpty);
+
+    await stop(pc);
+    await VaultService.decrypt(place, passphrase);
+    await phone.create('after that');
+    pc = await start('PC');
+    await same('after turning it off');
+    expect(await pc.list(), hasLength(21));
+    expect(await pc.trash(), hasLength(1));
   });
 
   test('only the right code pairs, and five wrong ones end it', () async {

@@ -44,7 +44,7 @@ Future<void> randomSteps(int count, {int seed = const int.fromEnvironment('SEED'
           final name = 'N${random.nextInt(6)}';
           final note = d.vault.create('${word()} ${word()}\n${word()}');
           d.replica.scan();
-          if (!d.at('$name.md').existsSync()) {
+          if (!d.vault.exists('$name.md')) {
             d.vault.rename(note.path, '$name.md');
             d.replica.scan();
           }
@@ -56,7 +56,7 @@ Future<void> randomSteps(int count, {int seed = const int.fromEnvironment('SEED'
           final to = random.nextBool()
               ? 'M${random.nextInt(6)}.md'
               : 'sub/N${random.nextInt(3)}.md';
-          if (!d.at(to).existsSync()) {
+          if (!d.vault.exists(to)) {
             d.vault.rename(path, to);
             d.replica.scan();
           }
@@ -126,7 +126,7 @@ Future<void> randomSteps(int count, {int seed = const int.fromEnvironment('SEED'
     expect(must.difference(have), isEmpty, reason: 'round $round');
     for (final d in all) {
       for (final v in d.book.all()) {
-        if (!v.deleted) expect(hashBytes(d.at(v.path).readAsBytesSync()), v.hash);
+        if (!v.deleted) expect(hashBytes(d.vault.read(v.path)), v.hash);
       }
       d.stop();
     }

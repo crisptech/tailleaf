@@ -5,8 +5,11 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' show SqliteException;
 
 import '../sync/merge.dart';
+import 'key_file.dart';
 import 'note_file.dart';
+import 'note_files.dart';
 import 'note_index.dart';
+import 'sealed_files.dart';
 
 /// A note that is open for editing.
 class OpenNote {
@@ -21,6 +24,20 @@ class OpenNote {
 
   /// Where the last change came from, such as "on Phone". Null if not from sync.
   final String? source;
+}
+
+/// How the notes are kept on this device.
+class Protection {
+  const Protection({required this.sealed, this.damaged = 0, this.strays = 0});
+
+  /// Whether they are encrypted.
+  final bool sealed;
+
+  /// Encrypted files that cannot be opened.
+  final int damaged;
+
+  /// Readable notes that another program put into the folder.
+  final int strays;
 }
 
 /// The result of saving. The text of [note] differs from what was given if the
@@ -44,21 +61,32 @@ class VaultException implements Exception {
   String toString() => message;
 }
 
-/// A folder of Markdown files.
+/// A folder of notes: Markdown files, or encrypted ones if there are [keys].
 ///
 /// All calls block, so the app uses this from another isolate through
 /// `VaultService`.
 class Vault {
-  Vault(this.root, File indexFile) : _index = _open(root, indexFile);
+  Vault(this.root, File indexFile, {this.keys})
+      : files = keys == null
+            ? PlainFiles(root)
+            : SealedFiles(root, VaultPlace(root: root.path, index: '').sealedFolder, keys),
+        _index = _open(root, indexFile, keys);
 
-  static NoteIndex _open(Directory root, File indexFile) {
+  static NoteIndex _open(Directory root, File indexFile, VaultKeys? keys) {
     root.createSync(recursive: true);
-    return NoteIndex.open(indexFile);
+    return NoteIndex.open(indexFile, key: keys?.index);
   }
 
-  static const trashFolder = '.trash';
+  static const trashFolder = NoteFiles.trashFolder;
 
   final Directory root;
+  final NoteFiles files;
+
+  /// Null if the notes are plain files.
+  final VaultKeys? keys;
+
+  bool get isSealed => keys != null;
+
   final NoteIndex _index;
 
   /// Paths that changed since sync last looked.
@@ -72,64 +100,43 @@ class Vault {
 
   void close() => _index.close();
 
-  File _file(String path) {
-    final full = p.normalize(p.join(root.path, path));
-    if (!p.isWithin(root.path, full)) {
-      throw VaultException('"$path" is outside the notes folder.');
-    }
-    return File(full);
-  }
-
-  static bool _isNote(String path) =>
-      p.extension(path).toLowerCase() == '.md' &&
-      !p.split(path).any((part) => part.startsWith('.'));
-
   // -------------------------------------------------------------------- list
 
   List<NoteSummary> list() => _index.all();
 
   List<NoteSummary> search(String query) => _index.search(query);
 
+  /// The note that was open last. Only for encrypted notes: its name must not
+  /// stand in the settings then.
+  String? get lastNote => _index.memo('last');
+  set lastNote(String? path) => _index.setMemo('last', path);
+
+  /// Files that cannot be opened with these keys.
+  int get damaged => switch (files) { SealedFiles(:final damaged) => damaged.length, _ => 0 };
+
   /// Brings the index up to date with the files. Returns true if anything
   /// changed.
   bool refresh() {
-    final known = _index.stamps();
-    final changed = <(String, FileStat)>[];
-    void visit(Directory folder) {
-      final List<FileSystemEntity> entries;
-      try {
-        entries = folder.listSync(followLinks: false);
-      } on FileSystemException {
-        // Gone or locked. Its notes stay listed only if the folder is there.
-        return;
-      }
-      for (final entry in entries) {
-        if (p.basename(entry.path).startsWith('.')) continue;
-        if (entry is Directory) {
-          visit(entry);
-        } else if (entry is File && _isNote(entry.path)) {
-          final path = p.posix.joinAll(p.split(p.relative(entry.path, from: root.path)));
-          final stat = entry.statSync();
-          final before = known.remove(path);
-          if (before == null ||
-              before.size != stat.size ||
-              before.modified != stat.modified.millisecondsSinceEpoch) {
-            changed.add((path, stat));
-          }
-        }
-      }
-    }
-
     if (!root.existsSync()) {
       // A drive that is not connected must not look like deleted notes.
       throw const VaultException('The notes folder cannot be found.');
     }
-    visit(root);
+    final known = _index.stamps();
+    final Map<String, Stamp> found;
+    try {
+      found = files.list(known.keys);
+    } on FileSystemException catch (e) {
+      throw VaultException('The notes cannot be listed: ${e.osError?.message ?? e.message}');
+    }
+    final changed = [
+      for (final MapEntry(key: path, value: stamp) in found.entries)
+        if (known.remove(path) != stamp) (path, stamp),
+    ];
     if (changed.isEmpty && known.isEmpty) return false;
     _index.transaction(() {
-      for (final (path, stat) in changed) {
+      for (final (path, stamp) in changed) {
         try {
-          _remember(path, _file(path).readAsBytesSync(), stat);
+          _remember(path, files.read(path), stamp);
         } on FileSystemException {
           // Locked right now. The next refresh gets it.
         }
@@ -144,7 +151,10 @@ class Vault {
     touched.add(path);
   }
 
-  void _remember(String path, List<int> bytes, FileStat stat) {
+  /// Reads [path] again after it was written or moved here.
+  void _rememberNow(String path) => _remember(path, files.read(path), files.stamp(path)!);
+
+  void _remember(String path, List<int> bytes, Stamp stamp) {
     touched.add(path);
     moved.remove(path);
     final name = p.basenameWithoutExtension(path);
@@ -159,8 +169,8 @@ class Vault {
       path: path,
       title: title,
       snippet: snippet,
-      modified: stat.modified.millisecondsSinceEpoch,
-      size: stat.size,
+      modified: stamp.modified,
+      size: stamp.size,
       hash: hashBytes(bytes),
       body: text,
     );
@@ -170,7 +180,7 @@ class Vault {
 
   /// Where the note that was at [path] is now, if sync moved it.
   String _follow(String path) {
-    for (var i = 0; i < 9 && moved[path] != null && !_file(path).existsSync(); i++) {
+    for (var i = 0; i < 9 && moved[path] != null && !files.exists(path); i++) {
       path = moved[path]!;
     }
     return path;
@@ -180,7 +190,9 @@ class Vault {
     path = _follow(path);
     final List<int> bytes;
     try {
-      bytes = _file(path).readAsBytesSync();
+      bytes = files.read(path);
+    } on DamagedFile {
+      throw const VaultException('This note is damaged and cannot be opened. Its file was left untouched.');
     } on FileSystemException {
       throw const VaultException('This note cannot be read. It may have been moved or deleted.');
     }
@@ -208,15 +220,19 @@ class Vault {
     if (text == note.content.text) return SaveResult(note);
     final content = note.content.withText(text);
     final path = _follow(note.path);
-    final file = _file(path);
+    final folder = p.posix.dirname(path);
+    final name = p.posix.basenameWithoutExtension(path);
     List<int>? current;
-    if (file.existsSync()) current = file.readAsBytesSync();
+    try {
+      if (files.exists(path)) current = files.read(path);
+    } on DamagedFile {
+      final copy = _claim(folder == '.' ? '' : folder, '$name (my copy)');
+      return SaveResult(_write(copy, content), conflict: copy);
+    }
     if (current == null || hashBytes(current) != note.hash) {
       if (current != null && _sameBytes(current, content.encode())) {
         return SaveResult(OpenNote(path: path, content: content, hash: hashBytes(current)));
       }
-      final folder = p.posix.dirname(path);
-      final name = p.posix.basenameWithoutExtension(path);
       if (current == null) {
         return SaveResult(_write(_claim(folder == '.' ? '' : folder, name), content));
       }
@@ -244,15 +260,14 @@ class Vault {
 
   OpenNote _write(String path, NoteText content) {
     final bytes = content.encode();
-    final file = _file(path);
     writers.remove(path);
     try {
-      writeAtomically(file, bytes);
+      files.write(path, bytes);
     } on FileSystemException catch (e) {
       throw VaultException('The note could not be saved: ${e.osError?.message ?? e.message}');
     }
     try {
-      _remember(path, bytes, file.statSync());
+      _remember(path, bytes, files.stamp(path)!);
     } on SqliteException {
       // The note itself is saved. The next refresh sees that the index is behind.
     }
@@ -262,19 +277,14 @@ class Vault {
   /// Creates an empty file with a free name, so that no two notes can ever get
   /// the same one, and returns its path.
   String _claim(String folder, String name) {
-    _file(p.posix.join(folder, '$name.md')).parent.createSync(recursive: true);
     for (var i = 1;; i++) {
       final path = p.posix.join(folder, i == 1 ? '$name.md' : '$name $i.md');
-      final file = _file(path);
       // Names that differ only in capitals are one file on Windows.
       if (_index.has(path)) continue;
       try {
-        file.createSync(exclusive: true);
-        return path;
+        if (files.claim(path)) return path;
       } on FileSystemException catch (e) {
-        if (!file.existsSync()) {
-          throw VaultException('The note could not be saved: ${e.osError?.message ?? e.message}');
-        }
+        throw VaultException('The note could not be saved: ${e.osError?.message ?? e.message}');
       }
     }
   }
@@ -291,44 +301,31 @@ class Vault {
     final folder = p.posix.dirname(note.path);
     final path = _claim(folder == '.' ? '' : folder, name);
     try {
-      _move(note.path, path);
+      files.move(note.path, path);
     } on FileSystemException {
       // Nothing is lost: the note keeps its old name.
-      _file(path).deleteSync();
+      files.remove(path);
       return note;
     }
     _index.transaction(() {
       _forget(note.path);
-      final file = _file(path);
-      _remember(path, file.readAsBytesSync(), file.statSync());
+      _rememberNow(path);
     });
     return OpenNote(path: path, content: note.content, hash: note.hash);
-  }
-
-  void _move(String from, String to) {
-    for (var attempt = 1;; attempt++) {
-      try {
-        _file(from).renameSync(_file(to).path);
-        return;
-      } on FileSystemException {
-        if (attempt == 6) rethrow;
-        sleep(Duration(milliseconds: 40 * attempt));
-      }
-    }
   }
 
   /// Moves a note to the trash folder inside the vault. Returns where it went.
   String delete(String path) {
     path = _follow(path);
-    if (!_file(path).existsSync()) {
+    if (!files.exists(path)) {
       _forget(path);
       throw const VaultException('This note was already gone.');
     }
     final target = _claim(trashFolder, p.posix.basenameWithoutExtension(path));
     try {
-      _move(path, target);
+      files.move(path, target);
     } on FileSystemException catch (e) {
-      _file(target).deleteSync();
+      files.remove(target);
       throw VaultException('The note could not be deleted: ${e.osError?.message ?? e.message}');
     }
     _forget(path);
@@ -345,15 +342,11 @@ class Vault {
 
   /// The deleted notes, the last one first. Empty ones are left out.
   List<TrashedNote> trash() {
-    final folder = Directory(p.join(root.path, trashFolder));
-    if (!folder.existsSync()) return const [];
     final known = _index.trash();
     final found = <(String, String, DateTime)>[];
     try {
-      for (final entry in folder.listSync(followLinks: false)) {
-        if (entry is! File || p.extension(entry.path).toLowerCase() != '.md') continue;
-        final path = p.posix.join(trashFolder, p.basename(entry.path));
-        final (from, at) = known[path] ?? (p.basename(entry.path), entry.statSync().modified);
+      for (final (path, modified) in files.trash()) {
+        final (from, at) = known[path] ?? (p.posix.basename(path), modified);
         found.add((path, from, at));
       }
     } on FileSystemException catch (e) {
@@ -365,7 +358,7 @@ class Vault {
       if (notes.length == trashShown) break;
       String text;
       try {
-        text = NoteText.decode(_file(path).readAsBytesSync()).text;
+        text = NoteText.decode(files.read(path)).text;
         if (text.trim().isEmpty) continue;
       } on FormatException {
         text = '';
@@ -384,13 +377,12 @@ class Vault {
     final folder = p.posix.dirname(path);
     final target = _claim(folder == '.' ? '' : folder, p.posix.basenameWithoutExtension(path));
     try {
-      _move(trashed, target);
+      files.move(trashed, target);
     } on FileSystemException catch (e) {
-      _file(target).deleteSync();
+      files.remove(target);
       throw VaultException('The note could not be restored: ${e.osError?.message ?? e.message}');
     }
-    final file = _file(target);
-    _remember(target, file.readAsBytesSync(), file.statSync());
+    _rememberNow(target);
     try {
       _index.untrashed(trashed);
     } on SqliteException {
@@ -406,41 +398,36 @@ class Vault {
 
   String? hashOf(String path) => _index.hashOf(path);
 
-  bool exists(String path) => _file(path).existsSync();
+  bool exists(String path) => files.exists(path);
 
-  Uint8List read(String path) => _file(path).readAsBytesSync();
+  Uint8List read(String path) => files.read(path);
 
   /// Looks at one file right now, in case it was just changed.
   void look(String path) {
-    final file = _file(path);
-    final stat = file.statSync();
-    if (stat.type != FileSystemEntityType.file) {
+    final stamp = files.stamp(path);
+    if (stamp == null) {
       if (_index.hashOf(path) != null) _forget(path);
       return;
     }
-    final bytes = file.readAsBytesSync();
-    if (hashBytes(bytes) != _index.hashOf(path)) _remember(path, bytes, stat);
+    final bytes = files.read(path);
+    if (hashBytes(bytes) != _index.hashOf(path)) _remember(path, bytes, stamp);
   }
 
   /// Writes a version from another device.
   void put(String path, List<int> bytes, DateTime modified) {
-    final file = _file(path);
-    file.parent.createSync(recursive: true);
-    writeAtomically(file, bytes);
+    files.write(path, bytes);
     try {
-      file.setLastModifiedSync(modified);
+      files.setModified(path, modified);
     } on FileSystemException {
       // Only the order in the list.
     }
-    _remember(path, bytes, file.statSync());
+    _remember(path, bytes, files.stamp(path)!);
   }
 
   void rename(String from, String to) {
-    _file(to).parent.createSync(recursive: true);
-    _move(from, to);
-    final file = _file(to);
+    files.move(from, to);
     _forget(from);
-    _remember(to, file.readAsBytesSync(), file.statSync());
+    _rememberNow(to);
   }
 
   /// A name close to [path] that no note has.

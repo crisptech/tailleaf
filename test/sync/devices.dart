@@ -1,13 +1,24 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:sodium/sodium_sumo.dart' show SecureKey;
 import 'package:tailleaf/sync/peer_session.dart';
 import 'package:tailleaf/sync/replica.dart';
 import 'package:tailleaf/sync/sync_book.dart';
+import 'package:tailleaf/vault/key_file.dart';
 import 'package:tailleaf/vault/vault.dart';
+
+/// `sealed_sync_test.dart` runs the same tests on encrypted notes.
+bool sealedTests = false;
+
+VaultKeys testKeys() {
+  final sodium = loadSodium();
+  return VaultKeys(sodium, SecureKey.random(sodium, 32));
+}
 
 /// A device without a network: what it says waits in a queue.
 class Dev {
@@ -17,15 +28,19 @@ class Dev {
 
   final String name;
   final Directory home;
+
+  /// Each device has its own.
+  late final keys = sealedTests ? testKeys() : null;
   late Vault vault;
   late SyncBook book;
   late Replica replica;
   final sessions = <String, PeerSession>{};
 
   void start() {
-    vault = Vault(Directory(p.join(home.path, 'notes')), File(p.join(home.path, 'index.db')))
-      ..refresh();
-    book = SyncBook.open(File(p.join(home.path, 'sync.db')));
+    final root = Directory(p.join(home.path, 'notes'));
+    if (sealedTests) VaultPlace(root: root.path, index: '').sealedFolder.createSync(recursive: true);
+    vault = Vault(root, File(p.join(home.path, 'index.db')), keys: keys)..refresh();
+    book = SyncBook.open(File(p.join(home.path, 'sync.db')), key: keys?.book);
     replica = Replica(vault, book, announce: (v, from) {
       for (final MapEntry(:key, :value) in sessions.entries) {
         if (key != from) value.push(v);
@@ -38,10 +53,8 @@ class Dev {
     book.close();
   }
 
-  File at(String path) => File(p.join(home.path, 'notes', path));
-
   Map<String, String> files() => {
-        for (final note in vault.list()) note.path: at(note.path).readAsStringSync(),
+        for (final note in vault.list()) note.path: utf8.decode(vault.read(note.path)),
       };
 
   Device get asDevice => Device(
@@ -127,8 +140,7 @@ void expectSame(List<Dev> all) {
 }
 
 void write(Dev d, String path, String text) {
-  d.at(path).parent.createSync(recursive: true);
-  d.at(path).writeAsStringSync(text);
+  d.vault.files.write(path, utf8.encode(text));
   d.vault.look(path);
   d.replica.scan();
 }

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/rendering.dart' show OffsetLayer;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -50,7 +52,7 @@ void main() {
     await tester.pumpWidget(TailleafApp(
       settings: settings,
       install: install ?? (_) async => fail('nothing to install'),
-      openStore: (_) async =>
+      openStore: (_, _) async =>
           store = DirectStore(Vault(root, File(p.join(temp.path, 'index.db'))))..sync = sync,
     ));
     await tester.pumpAndSettle();
@@ -87,6 +89,27 @@ void main() {
     }
     expect(contrast(Palette.dark.accent, Palette.light.ink), greaterThanOrEqualTo(4.5));
     expect(contrast(Palette.light.accent, Palette.dark.ink), greaterThanOrEqualTo(4.5));
+  });
+
+  testWidgets('the open note keeps its colour under the mouse', (tester) async {
+    at('Alpha.md').writeAsStringSync('# Alpha\n\ntext');
+    at('Beta.md').writeAsStringSync('# Beta\n\ntext');
+    await start(tester);
+    final row = tester.getTopLeft(find.text('Beta').first) - const Offset(8, 0);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: row);
+    await tester.pumpAndSettle();
+    await mouse.down(row);
+    await mouse.up();
+    await tester.pumpAndSettle();
+    final layer = tester.binding.renderViews.first.debugLayer! as OffsetLayer;
+    final pixel = await tester.runAsync(() async {
+      final image = await layer.toImage(row & const Size(1, 1));
+      return (await image.toByteData())!.getUint32(0);
+    });
+    final p = Palette.of(tester.element(find.byType(NoteListPane)));
+    expect(pixel! >> 8, p.selected.toARGB32() & 0xFFFFFF);
+    await close(tester);
   });
 
   testWidgets('a new version is one line, says how far it is, and why it failed', (tester) async {
@@ -399,6 +422,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Undo'), findsNothing);
     await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Show deleted notes'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Show deleted notes'));
     await tester.pumpAndSettle();

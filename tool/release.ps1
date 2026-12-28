@@ -3,7 +3,7 @@
 #
 #   powershell -File tool\release.ps1
 #
-# Needs Flutter, Visual Studio with C++, Inno Setup 6 or 7, and for an Android app
+# Needs Flutter, Visual Studio with C++, the Android NDK, Git, Inno Setup 6 or 7, and for an Android app
 # that can update released ones, android\key.properties with the signing key. The
 # same key signs Tailleaf.update, with the Java of Android Studio.
 param([string]$Flutter = 'C:\src\flutter\bin\flutter.bat')
@@ -16,8 +16,16 @@ try {
 
   # Only for measurements: the app with its own id and storage.
   $env:TAILLEAF_TEST_APP = $null
+  # Old libraries would stay in the folder, and the installer takes all of it.
+  $built = Join-Path $root 'build\windows\x64\runner\Release'
+  if (Test-Path $built) { Remove-Item $built -Recurse -Force }
   & $Flutter build windows --release --no-pub
   if ($LASTEXITCODE) { throw 'The Windows build failed.' }
+  # libsodium is built with make and a shell: the ones of the Android NDK and of Git.
+  $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
+  $make = Get-ChildItem "$sdk\ndk\*\prebuilt\windows-x86_64\bin\make.exe" | Sort-Object FullName | Select-Object -Last 1
+  if (-not $make) { throw 'The Android NDK was not found.' }
+  $env:PATH = "$($make.DirectoryName);$env:ProgramFiles\Git\bin;$env:PATH"
   & $Flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64
   if ($LASTEXITCODE) { throw 'The Android build failed.' }
 

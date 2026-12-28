@@ -40,6 +40,15 @@ class TrashedNote {
   final DateTime deleted;
 }
 
+/// Opens [file], which is encrypted if there is a [key] of 64 hexadecimal digits.
+///
+/// With the wrong key, the first use of it throws a [SqliteException].
+Database openDatabase(File file, String? key) {
+  final db = sqlite3.open(file.path);
+  if (key != null) db.execute('PRAGMA cipher = \'chacha20\'; PRAGMA key = "x\'$key\'";');
+  return db;
+}
+
 /// A copy of the notes' text that makes listing and searching fast.
 ///
 /// It is never the only copy of anything: deleting the file only costs the time
@@ -49,16 +58,18 @@ class NoteIndex {
 
   /// Opens the index, starting over if the file is damaged or from another
   /// version.
-  factory NoteIndex.open(File file) {
+  ///
+  /// With [key] the file is encrypted.
+  factory NoteIndex.open(File file, {String? key}) {
     file.parent.createSync(recursive: true);
     try {
-      return NoteIndex._(_prepare(sqlite3.open(file.path)));
+      return NoteIndex._(_prepare(openDatabase(file, key)));
     } on SqliteException {
       for (final suffix in ['', '-wal', '-shm']) {
         final old = File('${file.path}$suffix');
         if (old.existsSync()) old.deleteSync();
       }
-      return NoteIndex._(_prepare(sqlite3.open(file.path)));
+      return NoteIndex._(_prepare(openDatabase(file, key)));
     }
   }
 
@@ -107,6 +118,7 @@ class NoteIndex {
       // Not cleared with the rest: only this knows where a deleted note was.
       db.execute('CREATE TABLE IF NOT EXISTS trash '
           '(path TEXT PRIMARY KEY, origin TEXT NOT NULL, at INTEGER NOT NULL)');
+      db.execute('CREATE TABLE IF NOT EXISTS memo (name TEXT PRIMARY KEY, value TEXT)');
       return db;
     } on SqliteException {
       db.close();
@@ -137,6 +149,15 @@ class NoteIndex {
             DateTime.fromMillisecondsSinceEpoch(row['at'] as int),
           ),
       };
+
+  /// Something to remember that only matters while the index exists.
+  String? memo(String name) => _db
+      .select('SELECT value FROM memo WHERE name = ?', [name])
+      .map((row) => row['value'] as String?)
+      .firstOrNull;
+
+  void setMemo(String name, String? value) =>
+      _db.execute('INSERT OR REPLACE INTO memo VALUES (?, ?)', [name, value]);
 
   T transaction<T>(T Function() work) {
     _db.execute('BEGIN');

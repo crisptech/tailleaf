@@ -44,6 +44,17 @@ class NotesModel extends ChangeNotifier {
 
   SyncControl? get sync => _store.sync;
 
+  /// Whether the notes are encrypted on the disk.
+  bool get isSealed => _store.isSealed;
+  Future<Protection> protection() => _store.protection();
+  Future<void> sealStrays() => _inOrder(() async {
+        await _store.sealStrays();
+        await _reload();
+      });
+
+  Future<String?> lastNote() => _store.lastNote();
+  void setLastNote(String? path) => _store.setLastNote(path).ignore();
+
   /// Whether the editor shows `#` and `**` or only what they do.
   bool get showMarks => _showMarks;
   bool _showMarks;
@@ -391,6 +402,10 @@ class NotesModel extends ChangeNotifier {
         await _reload();
       });
 
+  /// Completes when the files are closed, after [dispose].
+  Future<void> get stopped => _stopped.future;
+  final _stopped = Completer<void>();
+
   /// Call after [closeNote].
   @override
   void dispose() {
@@ -399,7 +414,7 @@ class NotesModel extends ChangeNotifier {
     _subscription.cancel();
     messages.close();
     session?.controller.dispose();
-    _store.stop();
+    _stopped.complete(_store.stop());
     super.dispose();
   }
 }

@@ -23,6 +23,17 @@ abstract interface class NoteStore {
   Future<List<TrashedNote>> trash();
   Future<void> stop();
 
+  /// Whether the notes are encrypted on the disk.
+  bool get isSealed;
+  Future<Protection> protection();
+
+  /// Encrypts notes that another program put into the folder of an encrypted vault.
+  Future<void> sealStrays();
+
+  /// The note that was open last. Only for encrypted notes.
+  Future<String?> lastNote();
+  Future<void> setLastNote(String? path);
+
   /// Null if this store does not sync.
   SyncControl? get sync;
 }

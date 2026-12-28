@@ -9,10 +9,12 @@ import '../design/theme.dart';
 import '../sync/sync_engine.dart';
 import '../update/updater.dart';
 import '../update/version.dart';
+import '../vault/key_file.dart';
 import '../vault/note_store.dart';
 import '../vault/vault.dart';
 import '../vault/vault_service.dart';
 import 'device.dart' as device;
+import 'encryption.dart';
 import 'home_screen.dart';
 import 'notes_model.dart';
 import 'settings.dart';
@@ -21,11 +23,14 @@ import 'sync_dialog.dart';
 import 'trash_dialog.dart';
 import 'tray.dart';
 
-typedef OpenStore = Future<NoteStore> Function(Settings settings);
+/// Throws [VaultLocked] if the notes are encrypted and there is no secret.
+typedef OpenStore = Future<NoteStore> Function(Settings settings, String? secret);
 
-Future<NoteStore> _openFolder(Settings settings) async => VaultService.start(
+Future<NoteStore> _openFolder(Settings settings, String? secret) async => VaultService.start(
       root: settings.folder,
       indexFile: settings.indexFile,
+      keyCopy: settings.place.keyCopy,
+      secret: secret,
       sync: SyncSetup(
         bookFile: settings.syncFile,
         name: await device.name(),
@@ -46,12 +51,14 @@ class TailleafApp extends StatefulWidget {
     super.key,
     required this.settings,
     this.openStore = _openFolder,
+    this.encryption = const Encryption(),
     this.install = device.install,
     this.onReady,
   });
 
   final Settings settings;
   final OpenStore openStore;
+  final Encryption encryption;
 
   /// Replaces the app with the one in this file, or says why not.
   final Future<String?> Function(String file) install;
@@ -71,6 +78,26 @@ class _TailleafAppState extends State<TailleafApp> {
   NotesModel? _model;
   String? _problem;
   bool _inFront = true;
+
+  /// The notes are encrypted and wait for the passphrase.
+  bool _locked = false;
+
+  /// Nothing is shown while the notes are being closed.
+  bool _covered = false;
+
+  /// A dialog about the passphrase is open.
+  bool _asking = false;
+
+  /// A new note was asked for while they were locked.
+  bool _wantsNote = false;
+
+  /// The notes that were open before are closed when this completes.
+  Future<void> _closed = Future.value();
+
+  /// On a phone the notes lock this long after the app was left.
+  static const _awayTime = Duration(minutes: 5);
+  DateTime? _left;
+  Timer? _away;
 
   /// The update that runs, whichever button started it.
   Future<String?>? _updating;
@@ -93,23 +120,32 @@ class _TailleafAppState extends State<TailleafApp> {
       onResume: _resume,
       onPause: () async {
         _inFront = false;
+        if (device.isMobile && (_model?.isSealed ?? false)) {
+          _left = DateTime.now();
+          _away = Timer(_awayTime, _lock);
+        }
         await _model?.save();
         // Back already, for example on a new screen from Android.
         if (!_inFront) await _model?.sync?.sleep();
       },
     );
-    device.listen(onNewNote: _newNote, onHidden: _tray.closed);
+    device.listen(onNewNote: _newNote, onHidden: _tray.closed, onLock: _lock);
     _start();
   }
 
   /// From the icon next to the clock, whatever is open in the window.
   void _newNote() {
     _navigator.currentState?.popUntil((route) => route.isFirst);
+    _wantsNote = _locked;
     _newNotes.value++;
   }
 
   void _resume() {
     _inFront = true;
+    _away?.cancel();
+    // A phone may have stopped the app meanwhile, and its timer with it.
+    if (_left case final left? when DateTime.now().difference(left).abs() >= _awayTime) _lock();
+    _left = null;
     _model?.sync?.wake();
     _noAnswer?.cancel();
     if (_installing != null) {
@@ -130,29 +166,40 @@ class _TailleafAppState extends State<TailleafApp> {
   void dispose() {
     _lifecycle.dispose();
     _noAnswer?.cancel();
+    _away?.cancel();
     _tray.dispose();
     _newNotes.dispose();
     _model?.dispose();
     super.dispose();
   }
 
-  Future<void> _start() async {
+  /// Opens the notes. Throws [WrongSecret].
+  Future<void> _start([String? secret]) async {
     try {
-      final store = await widget.openStore(_settings);
+      await _closed;
+      final store = await widget.openStore(_settings, secret);
       if (!mounted) {
         await store.stop();
         return;
       }
       final model = NotesModel(store, showMarks: _settings.showMarks);
       var shown = false;
+      var last = model.isSealed ? await model.lastNote() : _settings.lastNote;
       model.addListener(() {
         final path = model.session?.note?.path;
+        // The name of an encrypted note must not stand in the settings.
+        void remember(String? path) {
+          if (path == last) return;
+          last = path;
+          model.isSealed ? model.setLastNote(path) : _settings.lastNote = path;
+        }
+
         if (path != null) {
-          _settings.lastNote = path;
+          remember(path);
           shown = true;
-        } else if (model.session == null && shown && device.isMobile) {
+        } else if (model.session == null && shown && device.isMobile && !_covered) {
           // Went back to the list, so the next start shows the list too.
-          _settings.lastNote = null;
+          remember(null);
         }
         _settings.showMarks = model.showMarks;
         if (model.ready) widget.onReady?.call();
@@ -160,22 +207,111 @@ class _TailleafAppState extends State<TailleafApp> {
       setState(() {
         _model = model;
         _problem = null;
+        _locked = false;
       });
-      await model.start(lastOpen: _settings.lastNote);
+      device.setLockable(model.isSealed);
+      await model.start(lastOpen: last);
+      if (_wantsNote) await model.startNote();
+      _wantsNote = false;
       if (mounted) _tray.follow(model.sync);
+    } on VaultLocked {
+      if (mounted) _showLock();
+    } on WrongSecret {
+      rethrow;
     } on VaultException catch (e) {
       if (mounted) setState(() => _problem = e.message);
       widget.onReady?.call();
     }
   }
 
+  void _showLock() {
+    setState(() {
+      _locked = true;
+      _problem = null;
+    });
+    device.setLockable(false);
+    _tray.follow(null, locked: true);
+    widget.onReady?.call();
+  }
+
+  /// Returns why it did not work.
+  Future<String?> _unlock(String secret) async {
+    try {
+      await _start(secret);
+      return null;
+    } on WrongSecret catch (e) {
+      return e.message;
+    }
+  }
+
+  /// Saves and closes everything. False if a note could not be saved, which then
+  /// stays open.
+  Future<bool> _closeNotes() async {
+    final old = _model;
+    if (old == null) return true;
+    if (!await old.closeNote()) return false;
+    if (!mounted || _model != old) return false;
+    setState(() => _model = null);
+    // The screen still uses it until the next frame.
+    old.dispose();
+    _closed = old.stopped;
+    return true;
+  }
+
+  /// Locks encrypted notes. Their key is gone from the memory after this.
+  Future<void> _lock() async {
+    // A recovery key on the screen is shown only once, so it must not go away.
+    if (_covered || _asking || !(_model?.isSealed ?? false)) return;
+    _navigator.currentState?.popUntil((route) => route.isFirst);
+    setState(() => _covered = true);
+    try {
+      if (await _closeNotes()) _showLock();
+    } finally {
+      if (mounted) setState(() => _covered = false);
+    }
+  }
+
+  Future<void> _openEncryption(EncryptionStep step) async {
+    _asking = true;
+    await showDialog<void>(
+        context: _navigator.currentContext!,
+        barrierDismissible: false,
+        builder: (context) => EncryptionDialog(
+          step: step,
+          onRun: (secret, passphrase, onProgress) async {
+            final run = widget.encryption;
+            if (step == EncryptionStep.change) {
+              return run.change(_settings, secret, passphrase);
+            }
+            if (!await _closeNotes()) {
+              throw const VaultException('The open note could not be saved, so nothing was changed.');
+            }
+            await _closed;
+            String? recovery;
+            try {
+              if (step == EncryptionStep.turnOn) {
+                recovery = await run.turnOn(_settings, passphrase, onProgress);
+                _settings.lastNote = null;
+              } else {
+                await run.turnOff(_settings, secret, onProgress);
+              }
+            } finally {
+              // If it did not work, the notes are as they were.
+              await _unlock(step == EncryptionStep.turnOn ? passphrase : secret);
+              if (_model == null && _problem == null && mounted) _showLock();
+            }
+            return recovery;
+          },
+        ),
+      );
+    _asking = false;
+  }
+
   Future<void> _useFolder(String folder) async {
     if (folder == _settings.folder && _model != null) return;
-    final old = _model;
-    if (old != null && !await old.closeNote()) return;
+    if (!await _closeNotes()) return;
     _settings.folder = folder;
-    setState(() => _model = null);
-    old?.dispose();
+    setState(() => _locked = false);
     await _start();
   }
 
@@ -243,6 +379,15 @@ class _TailleafAppState extends State<TailleafApp> {
           settings: _settings,
           sync: _model?.sync,
           onUpdate: _update,
+          model: _model,
+          onLock: () {
+            Navigator.of(context).pop();
+            _lock();
+          },
+          onEncryption: (step) {
+            Navigator.of(context).pop();
+            _openEncryption(step);
+          },
           onFolder: (folder) {
             Navigator.of(context).pop();
             _useFolder(folder);
@@ -272,12 +417,13 @@ class _TailleafAppState extends State<TailleafApp> {
             device.useDarkFrame(Theme.of(context).brightness == Brightness.dark);
             return child!;
           },
-          home: switch ((_model, _problem)) {
+          home: switch ((_covered ? null : _model, _problem)) {
             (final model?, _) => HomeScreen(
                 key: ObjectKey(model),
                 model: model,
                 onSettings: _openSettings,
                 onSync: model.sync == null ? null : _openSync,
+                onLock: model.isSealed ? _lock : null,
                 onUpdate: _update,
                 newNote: _newNotes,
               ),
@@ -285,6 +431,12 @@ class _TailleafAppState extends State<TailleafApp> {
                 message: problem,
                 onRetry: _start,
                 onChoose: () => chooseFolder(_settings.folder, _useFolder),
+              ),
+            _ when _locked => LockScreen(
+                onUnlock: _unlock,
+                onChooseFolder: device.isMobile
+                    ? null
+                    : () => chooseFolder(_settings.folder, _useFolder),
               ),
             _ => const Scaffold(),
           },

@@ -19,6 +19,7 @@ class HomeScreen extends StatefulWidget {
     required this.model,
     required this.onSettings,
     this.onSync,
+    this.onLock,
     this.onUpdate,
     this.newNote,
   });
@@ -28,6 +29,9 @@ class HomeScreen extends StatefulWidget {
 
   /// Null if there is nothing to sync with.
   final VoidCallback? onSync;
+
+  /// Null if the notes are not encrypted.
+  final VoidCallback? onLock;
   final InstallUpdate? onUpdate;
 
   /// Tells when the owner wants a new note from outside the window.
@@ -126,6 +130,7 @@ class _HomeScreenState extends State<HomeScreen> {
         const SingleActivator(LogicalKeyboardKey.keyN, control: true): _new,
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): _findNote,
         const SingleActivator(LogicalKeyboardKey.comma, control: true): widget.onSettings,
+        const SingleActivator(LogicalKeyboardKey.keyL, control: true): ?widget.onLock,
         const SingleActivator(LogicalKeyboardKey.slash, control: true): () =>
             _model.showMarks = !_model.showMarks,
         const SingleActivator(LogicalKeyboardKey.escape): _escape,
@@ -145,6 +150,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onNew: _new,
                 onSettings: widget.onSettings,
                 onSync: widget.onSync,
+                onLock: widget.onLock,
                 onUpdate: widget.onUpdate,
                 narrow: !wide,
               );

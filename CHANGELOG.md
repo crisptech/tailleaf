@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 (2026-12-28)
+
+- Encrypted notes. **Settings, Encryption, Encrypt notes** encrypts everything Tailleaf keeps on a device:
+  text, titles, file names, the search index, what it remembers about syncing, and deleted notes. Tailleaf then
+  asks for a passphrase when it starts. You also get a recovery key, in case you forget the passphrase.
+  Turn it on for each device: every device has its own passphrase and its own key, and the key never leaves it.
+- Encrypted notes lock when you quit, when the computer sleeps, and when you choose **Lock** (Ctrl+L, the
+  button below the notes, or the icon next to the clock). The phone locks 5 minutes after you leave the app.
+  Locked notes do not sync.
+- Turning it on checks each encrypted note before the readable one is removed. In a test the app was killed
+  85 times while it encrypted or decrypted 99 notes: no note was lost, and nothing readable was left over.
+  You can turn it off again and get the Markdown files back.
+- Unlocking 1,000 notes takes 0.4 s on a PC. Notes that are not encrypted start as fast as before (0.31 s).
+- Fixed: the open note had a black background in the list while the mouse was on it.
+
 ## 0.3.0 (2026-12-28)
 
 - Windows: Tailleaf has an icon next to the clock. Closing the window keeps the app running there, so notes go

@@ -86,6 +86,9 @@ Tray::Wish Tray::Menu(int x, int y) {
   AppendMenuW(menu, MF_STRING, static_cast<UINT>(Wish::kOpen),
               L"&Open Tailleaf");
   AppendMenuW(menu, MF_STRING, static_cast<UINT>(Wish::kNewNote), L"&New note");
+  if (lockable_) {
+    AppendMenuW(menu, MF_STRING, static_cast<UINT>(Wish::kLock), L"&Lock");
+  }
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, static_cast<UINT>(Wish::kQuit), L"&Quit");
   SetMenuDefaultItem(menu, static_cast<UINT>(Wish::kOpen), FALSE);

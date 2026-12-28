@@ -46,6 +46,9 @@ class FlutterWindow : public Win32Window {
   // The icon next to the clock. While it is there, closing the window hides it.
   std::unique_ptr<Tray> tray_;
 
+  // The notes are encrypted and open.
+  bool lockable_ = false;
+
   // Windows or an installer ends the app.
   bool ending_ = false;
 };

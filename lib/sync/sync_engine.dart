@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import '../update/updater.dart';
+import '../vault/key_file.dart';
 import '../vault/vault.dart';
 import 'pairing_code.dart';
 import 'peer_session.dart';
@@ -51,7 +52,10 @@ class SyncSetup {
 /// is about to pair one, it does not listen at all.
 class SyncEngine {
   SyncEngine(this.vault, this.setup, {required this.onNotes, required this.onState}) {
-    book = SyncBook.open(File(setup.bookFile));
+    book = SyncBook.open(
+      File(vault.isSealed ? VaultPlace.sealed(setup.bookFile) : setup.bookFile),
+      key: vault.keys?.book,
+    );
     replica = Replica(vault, book, announce: _announce);
     _devices = book.devices();
     if (setup.update case final update?) updater = Updater(update, onChange: _tell);

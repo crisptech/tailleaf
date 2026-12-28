@@ -6,7 +6,10 @@ import 'package:material_ui/material_ui.dart';
 import '../design/theme.dart';
 import '../update/version.dart';
 import '../vault/note_store.dart';
+import '../vault/vault.dart' show Protection;
 import 'device.dart' as device;
+import 'encryption.dart';
+import 'notes_model.dart';
 import 'settings.dart';
 import 'update_bar.dart';
 
@@ -18,6 +21,9 @@ class SettingsDialog extends StatelessWidget {
     required this.onUpdate,
     required this.onFolder,
     required this.onDeleted,
+    this.model,
+    this.onLock,
+    this.onEncryption,
   });
 
   final Settings settings;
@@ -27,6 +33,13 @@ class SettingsDialog extends StatelessWidget {
 
   /// Shows the deleted notes.
   final VoidCallback onDeleted;
+
+  /// Null while there are no open notes. Then nothing about encryption is shown.
+  final NotesModel? model;
+  final VoidCallback? onLock;
+  final ValueChanged<EncryptionStep>? onEncryption;
+
+  bool get _sealed => model?.isSealed ?? false;
 
   void _look(String? folder) {
     settings.updateFolder = folder;
@@ -75,11 +88,14 @@ class SettingsDialog extends StatelessWidget {
                   SelectableText(settings.folder, style: Type.body.copyWith(color: p.quiet)),
                   const SizedBox(height: 4),
                   Text(
-                    'Each note is a Markdown file here. Choosing another folder moves nothing.',
+                    _sealed
+                        ? 'Each note is an encrypted file here. Choosing another folder moves nothing.'
+                        : 'Each note is a Markdown file here. Choosing another folder moves nothing.',
                     style: Type.small.copyWith(color: p.quiet),
                   ),
-                  const SizedBox(height: 8),
-                  FutureBuilder(
+                  if (!_sealed) const SizedBox(height: 8),
+                  // It does not matter for encrypted notes.
+                  if (!_sealed) FutureBuilder(
                     future: device.isEncrypted(settings.folder),
                     builder: (context, encrypted) => encrypted.data == null
                         ? const SizedBox.shrink()
@@ -87,7 +103,7 @@ class SettingsDialog extends StatelessWidget {
                             encrypted.data!
                                 ? 'This drive is encrypted by Windows.'
                                 : 'This drive is not encrypted. Whoever gets the disk can read the notes. '
-                                    'Turn on device encryption in the Windows settings to prevent that.',
+                                    'Encrypt them below to prevent that.',
                             style: Type.small
                                 .copyWith(color: encrypted.data! ? p.quiet : p.warning),
                           ),
@@ -97,6 +113,10 @@ class SettingsDialog extends StatelessWidget {
                     onPressed: () => chooseFolder(settings.folder, onFolder),
                     child: const Text('Choose folder'),
                   ),
+                ],
+                if (model case final model? when onEncryption != null) ...[
+                  const SizedBox(height: 24),
+                  EncryptionSettings(model: model, onLock: onLock, onStep: onEncryption!),
                 ],
                 if (Platform.isWindows) ...[
                   const SizedBox(height: 24),
@@ -172,6 +192,106 @@ class SettingsDialog extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// What can be done about the encryption of the notes on this device.
+class EncryptionSettings extends StatefulWidget {
+  const EncryptionSettings({super.key, required this.model, required this.onLock, required this.onStep});
+
+  final NotesModel model;
+  final VoidCallback? onLock;
+  final ValueChanged<EncryptionStep> onStep;
+
+  @override
+  State<EncryptionSettings> createState() => _EncryptionSettingsState();
+}
+
+class _EncryptionSettingsState extends State<EncryptionSettings> {
+  late Future<Protection> _protection = widget.model.protection();
+
+  Future<void> _sealStrays() async {
+    await widget.model.sealStrays();
+    if (mounted) setState(() => _protection = widget.model.protection());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    final small = Type.small.copyWith(color: p.quiet);
+    if (!widget.model.isSealed) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Encryption', style: Type.strong),
+          const SizedBox(height: 4),
+          Text('With a passphrase, nobody else can read the notes on this device. They are not encrypted now.', style: small),
+          const SizedBox(height: 10),
+          OutlinedButton(
+            onPressed: () => widget.onStep(EncryptionStep.turnOn),
+            child: const Text('Encrypt notes'),
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Encryption', style: Type.strong),
+        const SizedBox(height: 4),
+        Text('The notes on this device are encrypted. While they are locked, they do not sync.',
+            style: small),
+        FutureBuilder(
+          future: _protection,
+          builder: (context, found) {
+            final (damaged, strays) = (found.data?.damaged ?? 0, found.data?.strays ?? 0);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (damaged > 0) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    damaged == 1
+                        ? 'One encrypted file is damaged and cannot be opened.'
+                        : '$damaged encrypted files are damaged and cannot be opened.',
+                    style: Type.small.copyWith(color: p.warning),
+                  ),
+                ],
+                if (strays > 0) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    strays == 1
+                        ? 'One readable note was put into the folder. It is not shown here.'
+                        : '$strays readable notes were put into the folder. They are not shown here.',
+                    style: Type.small.copyWith(color: p.warning),
+                  ),
+                  TextButton(
+                    onPressed: _sealStrays,
+                    child: Text(strays == 1 ? 'Encrypt it' : 'Encrypt them'),
+                  ),
+                ],
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton(onPressed: widget.onLock, child: const Text('Lock now')),
+            OutlinedButton(
+              onPressed: () => widget.onStep(EncryptionStep.change),
+              child: const Text('Change passphrase'),
+            ),
+            TextButton(
+              onPressed: () => widget.onStep(EncryptionStep.turnOff),
+              child: const Text('Turn off'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

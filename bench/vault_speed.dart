@@ -1,9 +1,10 @@
 // Times the notes folder without a window:
-//   dart run bench/vault_speed.dart <folder with notes> <output file>
+//   dart run bench/vault_speed.dart <folder with notes> <output file> [passphrase]
 // The folder comes from bench/make_notes.dart. Only a scratch folder is touched.
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:tailleaf/vault/key_file.dart';
 import 'package:tailleaf/vault/vault.dart';
 
 void main(List<String> args) {
@@ -12,8 +13,13 @@ void main(List<String> args) {
     final old = File('${index.path}$suffix');
     if (old.existsSync()) old.deleteSync();
   }
-  final vault = Vault(Directory(args[0]), index);
-  final result = <String, Object>{};
+  VaultKeys? keys;
+  if (args.length > 2) {
+    final sodium = loadSodium();
+    keys = VaultKeys(sodium, KeyFile.read(File('${args[0]}/${KeyFile.name}'))!.unlock(sodium, args[2]));
+  }
+  final vault = Vault(Directory(args[0]), index, keys: keys);
+  final result = <String, Object>{'encrypted': vault.isSealed};
 
   void time(String name, int runs, void Function(int i) work) {
     final times = <double>[];
@@ -48,7 +54,7 @@ void main(List<String> args) {
   time('open a note', 100, (i) => vault.open(notes[i * notes.length ~/ 100].path));
   var note = vault.create('# Speed test');
   time('save a note', 100, (i) => note = vault.save(note, '# Speed test\n\nversion $i').note);
-  File('${args[0]}/${note.path}').deleteSync();
+  vault.files.remove(note.path);
   vault.close();
   File(args[1]).writeAsStringSync('${jsonEncode(result)}\n', mode: FileMode.append);
 }

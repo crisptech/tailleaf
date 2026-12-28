@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -17,12 +19,31 @@ class MainActivity : FlutterActivity() {
         // wallpaper. The app behind it must stay the same one: two would both
         // write the notes.
         private var engine: FlutterEngine? = null
+
+        /** The notes are encrypted and open. */
+        private var lockable = false
     }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine =
         engine ?: FlutterEngine(context.applicationContext).also { engine = it }
 
     override fun shouldDestroyEngineWithHost() = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        hideFromRecents()
+    }
+
+    /** Android keeps a picture of every app on the disk, for the list of open apps. */
+    private fun hideFromRecents() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(!lockable)
+        } else if (lockable) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -34,6 +55,10 @@ class MainActivity : FlutterActivity() {
                     // What the owner called it, or the model.
                     val given = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
                     result.success(if (given.isNullOrBlank()) Build.MODEL else given)
+                } else if (call.method == "lockable") {
+                    lockable = call.arguments as Boolean
+                    hideFromRecents()
+                    result.success(null)
                 } else if (call.method == "install") {
                     AppUpdate.ask(this, File(call.arguments as String)) { result.success(it) }
                 } else {

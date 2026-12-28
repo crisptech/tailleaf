@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:sqlite3/sqlite3.dart';
 
+import '../vault/note_index.dart' show openDatabase;
 import 'version.dart';
 
 /// Another device that this one exchanges notes with.
@@ -58,18 +59,36 @@ String randomId() {
 class SyncBook {
   SyncBook._(this._db, this.me);
 
-  factory SyncBook.open(File file) {
+  /// With [key] the file is encrypted.
+  factory SyncBook.open(File file, {String? key}) {
     file.parent.createSync(recursive: true);
     try {
-      return _prepare(sqlite3.open(file.path));
+      return _prepare(openDatabase(file, key));
     } on SqliteException {
       for (final suffix in ['', '-wal', '-shm']) {
         final old = File('${file.path}$suffix');
         if (old.existsSync()) old.renameSync('${file.path}.damaged$suffix');
       }
-      return _prepare(sqlite3.open(file.path));
+      return _prepare(openDatabase(file, key));
     }
   }
+
+  /// Takes over everything from [other], for a book that is still empty.
+  void copyFrom(SyncBook other) => transaction(() {
+        for (final table in ['me', 'devices', 'notes', 'bases']) {
+          _db.execute('DELETE FROM $table');
+          final rows = other._db.select('SELECT * FROM $table');
+          if (rows.isEmpty) continue;
+          final put = _db.prepare(
+              'INSERT INTO $table VALUES (${List.filled(rows.columnNames.length, '?').join(', ')})');
+          for (final row in rows) {
+            put.execute(row.values);
+          }
+          put.close();
+          final copied = _db.select('SELECT count(*) AS n FROM $table').first['n'];
+          if (copied != rows.length) throw StateError('The sync book was not copied');
+        }
+      });
 
   static SyncBook _prepare(Database db) {
     try {

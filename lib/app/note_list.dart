@@ -18,6 +18,7 @@ class NoteListPane extends StatelessWidget {
     required this.onNew,
     required this.onSettings,
     this.onSync,
+    this.onLock,
     this.onUpdate,
     this.narrow = false,
   });
@@ -29,6 +30,9 @@ class NoteListPane extends StatelessWidget {
   final VoidCallback onNew;
   final VoidCallback onSettings;
   final VoidCallback? onSync;
+
+  /// Null if the notes are not encrypted.
+  final VoidCallback? onLock;
   final InstallUpdate? onUpdate;
 
   /// On a phone the button for a new note is where the thumb is.
@@ -120,6 +124,12 @@ class NoteListPane extends StatelessWidget {
                     ),
                   ),
                   if (onSync != null) SyncButton(sync: model.sync!, onPressed: onSync!),
+                  if (onLock != null)
+                    IconButton(
+                      onPressed: onLock,
+                      tooltip: device.withKeys('Lock', 'Ctrl+L'),
+                      icon: const Icon(Icons.lock_outline),
+                    ),
                   IconButton(
                     onPressed: onSettings,
                     tooltip: 'Settings',
@@ -283,7 +293,8 @@ class _NoteRowState extends State<_NoteRow> {
           onTapDown: (details) => held = details.globalPosition,
           onLongPress: () => _menu(context, held),
           onSecondaryTapUp: (details) => _menu(context, details.globalPosition),
-          hoverColor: selected ? Colors.transparent : p.hover,
+          // Not transparent: the ink keeps its alpha when the colour changes, so it would turn black.
+          hoverColor: selected ? p.selected : p.hover,
           focusColor: Colors.transparent,
           onFocusChange: (focused) => setState(() => _focused = focused),
           child: Container(

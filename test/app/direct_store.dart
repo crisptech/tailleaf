@@ -59,6 +59,16 @@ class DirectStore implements NoteStore {
   @override
   SyncControl? sync;
   @override
+  bool get isSealed => vault.isSealed;
+  @override
+  Future<Protection> protection() async => Protection(sealed: vault.isSealed);
+  @override
+  Future<void> sealStrays() async {}
+  @override
+  Future<String?> lastNote() async => vault.lastNote;
+  @override
+  Future<void> setLastNote(String? path) async => vault.lastNote = path;
+  @override
   Future<void> stop() async {
     vault.close();
     await _changes.close();

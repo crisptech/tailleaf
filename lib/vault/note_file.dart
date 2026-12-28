@@ -99,6 +99,9 @@ String fileNameFor(String title) {
   return _reserved.hasMatch(name) ? '$name note' : name;
 }
 
+/// Called before every step that changes files. Tests stop the app here.
+void Function() diskStep = () {};
+
 final _random = Random.secure();
 
 /// Replaces [file] so that a crash at any moment leaves the old content or the
@@ -110,6 +113,7 @@ void writeAtomically(File file, List<int> bytes) {
   final id = _random.nextInt(1 << 32).toRadixString(16);
   final temporary = File(p.join(file.parent.path, '.$id$temporarySuffix'));
   try {
+    diskStep();
     final handle = temporary.openSync(mode: FileMode.writeOnly);
     try {
       handle
@@ -118,16 +122,7 @@ void writeAtomically(File file, List<int> bytes) {
     } finally {
       handle.closeSync();
     }
-    // Virus scanners and the search indexer hold files open for a moment.
-    for (var attempt = 1;; attempt++) {
-      try {
-        temporary.renameSync(file.path);
-        return;
-      } on FileSystemException {
-        if (attempt == 6) rethrow;
-        sleep(Duration(milliseconds: 40 * attempt));
-      }
-    }
+    insist(() => temporary.renameSync(file.path));
   } finally {
     if (temporary.existsSync()) {
       try {
@@ -140,3 +135,16 @@ void writeAtomically(File file, List<int> bytes) {
 }
 
 const temporarySuffix = '.tailleaf-tmp';
+
+/// Virus scanners and the search indexer hold files open for a moment.
+void insist(void Function() work) {
+  diskStep();
+  for (var attempt = 1;; attempt++) {
+    try {
+      return work();
+    } on FileSystemException {
+      if (attempt == 6) rethrow;
+      sleep(Duration(milliseconds: 40 * attempt));
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -37,7 +38,7 @@ void main() {
     expectSame([a, b]);
 
     write(b, 'One.md', 'one more');
-    a.at('Two.md').renameSync(a.at('Zwei.md').path);
+    a.vault.files.move('Two.md', 'Zwei.md');
     a.vault.refresh();
     a.replica.scan();
     b.vault.delete('folder/Three.md');
@@ -45,7 +46,7 @@ void main() {
     await sync(a, b);
     expect(a.files(), {'One.md': 'one more', 'Zwei.md': 'two'});
     expectSame([a, b]);
-    expect(a.at('.trash/Three.md').readAsStringSync(), 'three', reason: 'can be got back');
+    expect(utf8.decode(a.vault.read('.trash/Three.md')), 'three', reason: 'can be got back');
   });
 
   test('edits on both sides are joined, also a second time', () async {
@@ -97,7 +98,7 @@ void main() {
     write(a, 'One.md', 'one');
     await sync(a, b);
     final open = b.vault.open('One.md');
-    a.at('One.md').renameSync(a.at('Uno.md').path);
+    a.vault.files.move('One.md', 'Uno.md');
     a.vault.refresh();
     a.replica.scan();
     await sync(a, b);
@@ -113,7 +114,8 @@ void main() {
     }
     await sync(a, b);
     a.stop();
-    for (final f in a.at('x').parent.listSync().whereType<File>()) {
+    final notes = Directory(p.join(a.home.path, 'notes'));
+    for (final f in notes.listSync(recursive: true).whereType<File>()) {
       f.deleteSync();
     }
     a.start();

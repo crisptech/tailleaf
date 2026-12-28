@@ -117,6 +117,34 @@ Without a window, so the time to show the result comes on top.
 
 The last two run in the background.
 
+## Encrypted notes, 2026-12-28
+
+Safety, with 99 generated notes:
+
+| Measurement | Result |
+|---|---|
+| 48 folders being encrypted or made readable, app killed 85 times at random moments: notes lost or changed | 0 |
+| The same: files with readable text left in an encrypted folder | 0 |
+| 3,284 search phrases (lines, names, passphrase, recovery key) found in any file after encrypting | 0. In the readable folder: in every file |
+| 179 encrypted files that were changed, cut short or swapped: opened without a complaint | 0 |
+
+Speed on the same PC, median, without a window:
+
+| Action | 1,000 notes | 1,000 encrypted | 10,000 notes | 10,000 encrypted |
+|---|---|---|---|---|
+| Unlock, until the list is there | | 0.40 s | | 0.90 s |
+| Search, after each letter typed | 14.6 ms | 16.5 ms | 33.5 ms | 38.7 ms |
+| Save a note | 5.9 ms | 6.8 ms | 5.9 ms | 6.4 ms |
+| Open a note | 0.10 ms | 0.17 ms | 0.08 ms | 0.14 ms |
+| List all notes | 1.2 ms | 1.1 ms | 15 ms | 53 ms |
+| Encrypt all notes, once | | 6.8 s | | 59 s |
+
+- Unlocking takes long on purpose: 256 MB of memory for each try (128 MB on a phone) make guessing slow.
+- Notes that are not encrypted start as before: 0.31 s against 0.33 s with 0.3.0, 59 MB against 60 MB, 7 runs
+  each in turns. The app is 1.4 MB larger.
+- Not measured: unlocking on a real phone.
+- Again: `bench/encrypt_folder.dart` and `bench/vault_speed.dart` with a passphrase.
+
 ## Editor frame time, 2026-12-26
 
 Time to build and draw the frame that shows one change, in milliseconds. Windows 11, Intel

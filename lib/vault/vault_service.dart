@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 
 import '../sync/sync_engine.dart';
 import '../sync/sync_state.dart';
+import 'convert.dart';
+import 'key_file.dart';
 import 'note_index.dart';
 import 'note_store.dart';
 import 'vault.dart';
@@ -14,31 +16,92 @@ import 'vault.dart';
 /// window. Calls run one at a time, in the order they were made. Sync runs there
 /// too, between the calls.
 class VaultService implements NoteStore {
-  VaultService._(this._isolate, this._commands, this._replies, bool syncs) {
+  VaultService._(this._isolate, this._commands, this._replies, bool syncs, this.isSealed) {
     if (syncs) _sync = _Sync(this);
     _subscription = _replies.listen(_receive);
   }
 
+  /// Throws [VaultLocked] if the notes are encrypted and there is no [secret], which
+  /// is the passphrase or the recovery key, and [WrongSecret] if it is wrong.
   static Future<VaultService> start({
     required String root,
     required String indexFile,
+    String? keyCopy,
+    String? secret,
     SyncSetup? sync,
   }) async {
+    final place =
+        VaultPlace(root: root, index: indexFile, book: sync?.bookFile, keyCopy: keyCopy);
     final ready = ReceivePort();
     final replies = ReceivePort();
     final isolate = await Isolate.spawn(
       _main,
-      (root, indexFile, sync, ready.sendPort, replies.sendPort, Isolate.current.controlPort),
+      (place, secret, sync, ready.sendPort, replies.sendPort, Isolate.current.controlPort),
       debugName: 'vault',
     );
     final first = await ready.first;
-    if (first is! SendPort) {
+    if (first is! (SendPort, bool)) {
       replies.close();
       isolate.kill();
       throw first is VaultException ? first : VaultException('$first');
     }
-    return VaultService._(isolate, first, replies, sync != null);
+    final (commands, sealed) = first;
+    return VaultService._(isolate, commands, replies, sync != null, sealed);
   }
+
+  /// Does [work] in an isolate of its own. No vault may be open at [place].
+  static Future<T> _convert<T>(
+    VaultPlace place,
+    void Function(int done, int all)? onProgress,
+    T Function(Converter converter, Progress report) work,
+  ) async {
+    final steps = ReceivePort();
+    steps.listen((step) {
+      final (int done, int all) = step as (int, int);
+      onProgress?.call(done, all);
+    });
+    try {
+      return await _run(place, steps.sendPort, work);
+    } finally {
+      steps.close();
+    }
+  }
+
+  static Future<T> _run<T>(VaultPlace place, SendPort steps,
+          T Function(Converter converter, Progress report) work) =>
+      Isolate.run(() {
+        try {
+          return work(Converter(place, loadSodium()),
+              (done, all) => steps.send((done, all)));
+        } on FileSystemException catch (e) {
+          throw VaultException(
+              'A file could not be read or written: ${e.osError?.message ?? e.message} (${e.path})');
+        }
+      });
+
+  /// Encrypts all notes of the vault at [place]. Returns the recovery key.
+  static Future<String> encrypt(VaultPlace place, String passphrase,
+          {void Function(int done, int all)? onProgress}) =>
+      _convert(place, onProgress, _encrypting(passphrase));
+
+  /// Makes readable files of them again.
+  static Future<void> decrypt(VaultPlace place, String secret,
+          {void Function(int done, int all)? onProgress}) =>
+      _convert(place, onProgress, _decrypting(secret));
+
+  /// Returns the new recovery key.
+  static Future<String> changePassphrase(VaultPlace place, String secret, String passphrase) =>
+      _convert(place, null, _changing(secret, passphrase));
+
+  static String Function(Converter, Progress) _encrypting(String passphrase) =>
+      (converter, report) => converter.turnOn(passphrase, onProgress: report);
+  static void Function(Converter, Progress) _decrypting(String secret) =>
+      (converter, report) => converter.turnOff(secret, onProgress: report);
+  static String Function(Converter, Progress) _changing(String secret, String passphrase) =>
+      (converter, _) => converter.change(secret, passphrase);
+
+  @override
+  final bool isSealed;
 
   final Isolate _isolate;
   final SendPort _commands;
@@ -94,6 +157,30 @@ class VaultService implements NoteStore {
   static List<TrashedNote> _trash(Vault vault) => vault.trash();
   static bool _refresh(Vault vault) => vault.refresh();
   static void _close(Vault vault) => vault.close();
+  static String? _lastNote(Vault vault) => vault.lastNote;
+  static void Function(Vault) _setLastNote(String? path) => (vault) => vault.lastNote = path;
+
+  static Converter _converter(Vault vault) =>
+      Converter(VaultPlace(root: vault.root.path, index: ''), vault.keys!.sodium);
+  static Protection _protection(Vault vault) => Protection(
+        sealed: vault.isSealed,
+        damaged: vault.damaged,
+        strays: vault.isSealed ? _converter(vault).strays : 0,
+      );
+  static void _sealStrays(Vault vault) {
+    if (!vault.isSealed) return;
+    _converter(vault).absorb(vault.keys!);
+    vault.refresh();
+  }
+
+  @override
+  Future<Protection> protection() => _call(_protection);
+  @override
+  Future<void> sealStrays() => _call(_sealStrays);
+  @override
+  Future<String?> lastNote() => _call(_lastNote);
+  @override
+  Future<void> setLastNote(String? path) => _call(_setLastNote(path));
 
   @override
   Future<List<NoteSummary>> list() => _call(_list);
@@ -126,17 +213,41 @@ class VaultService implements NoteStore {
     _isolate.kill(priority: Isolate.immediate);
   }
 
-  static void _main((String, String, SyncSetup?, SendPort, SendPort, SendPort) setup) {
-    final (root, indexFile, sync, ready, replies, owner) = setup;
+  /// The vault at [place], or a [VaultException].
+  static Vault _openVault(VaultPlace place, String? secret) {
+    final root = Directory(place.root), index = File(place.index);
+    // Loading the encryption costs start time, so plain notes do without.
+    if (!place.isTouchedByEncryption) return Vault(root, index);
+    final sodium = loadSodium();
+    final converter = Converter(place, sodium)..tidy();
+    final file = place.readKey();
+    if (file == null) return Vault(root, index);
+    if (secret == null) throw const VaultLocked();
+    final data = file.unlock(sodium, secret);
+    final keys = VaultKeys(sodium, data);
+    data.dispose();
+    if (file.isClearing) converter.finishTurningOn(keys);
+    // One of the two copies may be gone or damaged.
+    place.mendKey(file.clearing(false));
+    return Vault(root, File(VaultPlace.sealed(place.index)), keys: keys);
+  }
+
+  static void _main(
+      (VaultPlace, String?, SyncSetup?, SendPort, SendPort, SendPort) setup) {
+    final (place, secret, sync, ready, replies, owner) = setup;
+    final root = place.root;
     final Vault vault;
     try {
-      vault = Vault(Directory(root), File(indexFile));
+      vault = _openVault(place, secret);
+    } on VaultException catch (e) {
+      ready.send(e);
+      return;
     } catch (e) {
       ready.send(VaultException('The notes folder cannot be used: $e'));
       return;
     }
     final commands = ReceivePort();
-    ready.send(commands.sendPort);
+    ready.send((commands.sendPort, vault.isSealed));
 
     SyncEngine? engine;
     Timer? soon;

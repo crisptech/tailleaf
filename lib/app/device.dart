@@ -6,7 +6,8 @@ import 'package:path/path.dart' as p;
 
 const _channel = MethodChannel('tailleaf/device');
 
-bool get isMobile => Platform.isAndroid;
+/// Tests may change it.
+bool isMobile = Platform.isAndroid;
 
 /// What other devices call this one.
 Future<String> name() async {
@@ -131,11 +132,22 @@ Future<void> showWindow() async {
 }
 
 /// What the owner does with the window and its icon.
-void listen({required void Function() onNewNote, required void Function() onHidden}) =>
+/// [onLock] is also called when the computer goes to sleep.
+void listen({
+  required void Function() onNewNote,
+  required void Function() onHidden,
+  required void Function() onLock,
+}) =>
     _channel.setMethodCallHandler((call) async {
+      if (call.method == 'lock') onLock();
       if (call.method == 'newNote') onNewNote();
       if (call.method == 'hidden') onHidden();
     });
+
+/// Whether there is something to lock: the menu of the icon then offers it, and a
+/// phone shows no picture of the notes in its list of open apps.
+void setLockable(bool lockable) =>
+    _channel.invokeMethod<void>('lockable', lockable).catchError((_) {});
 
 bool? _dark;
 

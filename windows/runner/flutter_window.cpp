@@ -90,6 +90,14 @@ bool FlutterWindow::OnCreate() {
       result->Success();
       return;
     }
+    if (call.method_name() == "lockable" && dark != nullptr) {
+      lockable_ = *dark;
+      if (tray_ != nullptr) {
+        tray_->set_lockable(lockable_);
+      }
+      result->Success();
+      return;
+    }
     if (call.method_name() == "close") {
       // As if the owner closed it. Flutter's own way to exit takes 6 s here.
       Quit();
@@ -110,6 +118,7 @@ bool FlutterWindow::OnCreate() {
         tray_ = nullptr;
       } else if (tray_ == nullptr) {
         tray_ = std::make_unique<Tray>(GetHandle());
+        tray_->set_lockable(lockable_);
       }
       result->Success(
           flutter::EncodableValue(wanted && tray_->Show(Wide(*text))));
@@ -185,6 +194,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         Open();
         channel_->InvokeMethod("newNote", nullptr);
         return 0;
+      case Tray::Wish::kLock:
+        channel_->InvokeMethod("lock", nullptr);
+        return 0;
       case Tray::Wish::kQuit:
         Quit();
         return 0;
@@ -201,6 +213,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == kOpenMessage) {
     Open();
     return 0;
+  }
+  // Some computers say it only when they wake up again.
+  if (message == WM_POWERBROADCAST && lockable_ && channel_ != nullptr &&
+      (wparam == PBT_APMSUSPEND || wparam == PBT_APMRESUMEAUTOMATIC)) {
+    channel_->InvokeMethod("lock", nullptr);
   }
   if (message == WM_ENDSESSION && wparam != FALSE) {
     ending_ = true;

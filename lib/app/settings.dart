@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../vault/key_file.dart' show VaultPlace;
 import '../vault/note_file.dart';
 
 /// Where things are on this device, and the few choices the owner can make.
@@ -107,6 +108,14 @@ class Settings extends ChangeNotifier {
   /// Each notes folder has its own index and its own paired devices.
   String get indexFile => p.join(data.path, 'index-$_folderId.db');
   String get syncFile => p.join(data.path, 'sync-$_folderId.db');
+
+  /// Where the notes and everything about them are.
+  VaultPlace get place => VaultPlace(
+        root: folder,
+        index: indexFile,
+        book: syncFile,
+        keyCopy: p.join(data.path, 'key-$_folderId.json'),
+      );
 
   String get _folderId =>
       sha256.convert(utf8.encode(p.canonicalize(folder))).toString().substring(0, 12);
