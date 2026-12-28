@@ -76,6 +76,12 @@ bool FlutterWindow::OnCreate() {
       result->Success();
       return;
     }
+    if (call.method_name() == "close") {
+      // As if the owner closed it. Flutter's own way to exit takes 6 s here.
+      ::PostMessage(GetHandle(), WM_CLOSE, 0, 0);
+      result->Success();
+      return;
+    }
     const std::string* text = std::get_if<std::string>(call.arguments());
     if (call.method_name() == "protection" && text != nullptr) {
       result->Success(flutter::EncodableValue(DriveProtection(*text)));

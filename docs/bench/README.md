@@ -35,6 +35,11 @@ The finished 0.1.0 was measured in turns with Obsidian on the same day, 5 rounds
 (0.30 to 0.34) and 59 MB, Obsidian 0.58 s (0.55 to 0.59) and 200 MB. Typing in a 100 KB note took 1.8 to
 2.8 ms per key (95th percentile, 2 runs), scrolling 1.1 to 1.7 ms.
 
+The finished 0.2.0 in turns with Obsidian, again 5 rounds each: Tailleaf 0.33 s (0.33 to 0.39), 60 MB and
+29.5 MB on the disk, Obsidian 0.60 s (0.60 to 0.70), 199 MB and 384 MB. Both were slower than earlier that day.
+In turns with 0.1.0, 12 rounds each, both versions of Tailleaf start in 0.326 s. The new one uses 1 MB more memory
+and 0.1 MB more disk.
+
 ## Sync, 2026-12-27
 
 | Measurement | Result |
@@ -51,7 +56,51 @@ The finished 0.1.0 was measured in turns with Obsidian on the same day, 5 rounds
   names while messages arrive in random order. At the end all devices must have the same files. Run it with
   `flutter test test/sync`, and more of it with `--dart-define=ROUNDS=100 --dart-define=SEED=1`.
 
+0.2.0 against 0.1.0, the same day, before the updater was added:
+
+| Measurement | 0.1.0 | 0.2.0 |
+|---|---|---|
+| 1,000 notes to the emulator while Android restarts the screen 3 times: double entries in the sync book, 2 runs and 3 runs | 6 and 4 | **0, 0 and 0** |
+| 150 syncs broken off twice at random moments: notes in the trash that nobody deleted | 2 | **0** |
+| 1,000 notes to a slow device (30 ms per file): first notes on the screen after | 6.9 s | **1.3 s** |
+| The same: longest time without news on the screen | 15 s | **about 1 s** |
+| 1,000 notes to the emulator, median of 3 runs in turns | **2.8 s** | 3.4 s |
+
+- Showing the notes while they arrive costs time, so 0.2.0 is slower in the last row
+  (2.8 to 3.0 s against 3.3 to 3.5 s).
+- The trash was compared with only the order of the list put back to 0.1.0. It stops at its first failure.
+
+## Updates, 2026-12-27
+
+| Measurement | Result |
+|---|---|
+| Windows: from the click on Update to the new version on the screen | 1.5 to 1.8 s, 6 runs |
+| Android 15 emulator: updates in a row on the same notes | 2, with 1,000 notes and the pairing kept |
+| 19 MB from one app to another on one PC, while a new note goes the same way | 3.9 s, and the note arrives after 22 ms |
+| Changed offers and files that were accepted, among them one for each byte of the signature | 0 |
+
+Trial versions with their own key, on generated notes. The emulator's times say little about a phone.
+
 Not measured yet: two real devices over a real Tailscale network, and sync of the other apps.
+
+## Connections, 2026-12-27
+
+Windows, all apps open at the same time for 10 minutes with a note, each with a scratch profile. Tailleaf
+was paired and synced over the real Tailscale address the whole time, 58 changes in each direction.
+
+| App | TCP connections outside the Tailscale network | Hosts its browser engine asked for |
+|---|---|---|
+| Tailleaf 0.1.0 | **0** | has no browser engine |
+| Joplin 3.7.27 | **0** | none |
+| Obsidian 1.15.1 | 1 | 3 |
+| Notion 7.48.0, sign-in page only | 7 | 7 |
+
+- The hosts of Obsidian: `releases.obsidian.md`, `raw.githubusercontent.com`, `a.nel.cloudflare.com`.
+- Joplin had its search for updates switched off and no sync set up, so its 0 is the best case.
+- The list of connections was read about 26 times per second, with one gap of 1.0 s. A connection that
+  opens and closes in between is missed. For the others the log of their browser engine fills that in.
+- Only which connections there were, not what was in them. UDP was not logged.
+- Again: `powershell -File bench/connections.ps1`.
 
 ## 10,000 notes in Tailleaf, 2026-12-26
 
@@ -101,5 +150,5 @@ against 289 ms (medians of 7 each). The other rows were measured with Impeller.
 
 The limit is 16 ms for a 100 KB note. Tailleaf meets it. Notes of 1 MB do not, yet.
 
-Not measured yet: an Android phone, battery, network connections, and typing and search in the
+Not measured yet: an Android phone, battery, and typing and search in the
 other apps.

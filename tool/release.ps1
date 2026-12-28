@@ -1,9 +1,11 @@
-# Builds what gets released, into dist\: the Windows installer and the Android app.
+# Builds what gets released, into dist\: the Windows installer, the Android app, and
+# Tailleaf.update, by which installed apps notice them. It is written last.
 #
 #   powershell -File tool\release.ps1
 #
 # Needs Flutter, Visual Studio with C++, Inno Setup 6 or 7, and for an Android app
-# that can update released ones, android\key.properties with the signing key.
+# that can update released ones, android\key.properties with the signing key. The
+# same key signs Tailleaf.update, with the Java of Android Studio.
 param([string]$Flutter = 'C:\src\flutter\bin\flutter.bat')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -12,6 +14,8 @@ try {
   $version = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([\d.]+)').Matches[0].Groups[1].Value
   if (-not (Test-Path android\key.properties)) { Write-Warning 'No signing key: the Android app gets a debug key.' }
 
+  # Only for measurements: the app with its own id and storage.
+  $env:TAILLEAF_TEST_APP = $null
   & $Flutter build windows --release --no-pub
   if ($LASTEXITCODE) { throw 'The Windows build failed.' }
   & $Flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64
@@ -36,6 +40,14 @@ try {
   & $iscc /Qp "/DVersion=$version" windows\installer.iss
   if ($LASTEXITCODE) { throw 'The installer could not be made.' }
   Copy-Item build\app\outputs\flutter-apk\app-arm64-v8a-release.apk "dist\Tailleaf-$version.apk" -Force
+
+  if (Test-Path android\key.properties) {
+    & "$PSScriptRoot\sign_update.ps1" -Folder dist -Files @{
+      windows_x64 = "Tailleaf-$version-setup.exe"; android_arm64 = "Tailleaf-$version.apk"
+    }
+    & (Join-Path (Split-Path $Flutter) 'dart.bat') run tool\check_update.dart dist
+    if ($LASTEXITCODE) { throw 'Installed apps would refuse this update.' }
+  }
 
   Get-ChildItem dist | ForEach-Object {
     '{0,-32} {1,6:N1} MB  {2}' -f $_.Name, ($_.Length / 1MB), (Get-FileHash $_.FullName).Hash.ToLower()

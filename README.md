@@ -47,6 +47,22 @@ Tables and pictures are shown as they are typed.
 - [Tailscale](https://tailscale.com) on both, signed in to the same network. Without it the app works
   too, but nothing syncs.
 
+### Updates
+
+This version has to be installed by hand once. After that the app does it:
+
+- On Windows, open **Settings**, press **Choose folder for updates** and pick the folder where new versions
+  appear, for example `dist` if you build them yourself. It needs the installer, the Android app and
+  `Tailleaf.update` from the same version.
+- When a newer one is there, a line below the notes offers it. **Update** closes the app, installs the new
+  version and opens it again.
+- The phone offers it too, as soon as it is connected to that PC, and gets it from there. The first time, Android
+  shows a switch that lets Tailleaf install apps. It may also ask you to confirm. Open the app again afterwards.
+- Google Play Protect may offer to scan the new version. That sends the app, not your notes, to Google. Under
+  **More details** you can install it without.
+- Notes, settings and paired devices stay. Both devices refuse files that are older, damaged or not signed by
+  the maker of the app.
+
 Tailleaf is not affiliated with or endorsed by Tailscale.
 
 ## Pair two devices
@@ -70,6 +86,9 @@ the same way; pair each one with each other one.
 ## Privacy
 
 - The app talks to your paired devices and to nothing else. There is no account and no tracking.
+  [Measured](docs/bench/README.md) for 10 minutes on Windows while it synced: 0 connections outside the
+  Tailscale network.
+- It also asks no server for new versions. They come from a folder you choose or from a paired device.
 - It listens only on the Tailscale address, and only if a device is paired or the pairing screen is open.
 - Tailscale encrypts the connection. On top of that, paired devices prove to each other with a secret
   key who they are, so other computers in the same Tailscale network cannot read notes.
@@ -103,7 +122,8 @@ flutter build windows
 flutter build apk --split-per-abi
 ```
 
-`tool/release.ps1` makes the installer and the Android app, and needs Inno Setup.
+`tool/release.ps1` makes the installer, the Android app and the signed `Tailleaf.update`, and needs Inno
+Setup. The app accepts updates signed with the key in `lib/update/key.dart`: put yours there.
 
 ## License
 

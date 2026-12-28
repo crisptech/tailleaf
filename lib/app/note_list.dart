@@ -5,6 +5,7 @@ import '../vault/note_index.dart';
 import 'device.dart' as device;
 import 'notes_model.dart';
 import 'sync_dialog.dart';
+import 'update_bar.dart';
 
 /// Search, a button for a new note, and the notes, newest first.
 class NoteListPane extends StatelessWidget {
@@ -17,6 +18,7 @@ class NoteListPane extends StatelessWidget {
     required this.onNew,
     required this.onSettings,
     this.onSync,
+    this.onUpdate,
     this.narrow = false,
   });
 
@@ -27,6 +29,7 @@ class NoteListPane extends StatelessWidget {
   final VoidCallback onNew;
   final VoidCallback onSettings;
   final VoidCallback? onSync;
+  final InstallUpdate? onUpdate;
 
   /// On a phone the button for a new note is where the thumb is.
   final bool narrow;
@@ -84,6 +87,12 @@ class NoteListPane extends StatelessWidget {
               ),
             ),
             Divider(height: 1, color: p.line),
+            if ((model.sync, onUpdate) case (final sync?, final onUpdate?))
+              UpdateBar(
+                sync: sync,
+                onUpdate: onUpdate,
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
               child: Row(

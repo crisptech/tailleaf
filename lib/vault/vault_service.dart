@@ -28,7 +28,7 @@ class VaultService implements NoteStore {
     final replies = ReceivePort();
     final isolate = await Isolate.spawn(
       _main,
-      (root, indexFile, sync, ready.sendPort, replies.sendPort),
+      (root, indexFile, sync, ready.sendPort, replies.sendPort, Isolate.current.controlPort),
       debugName: 'vault',
     );
     final first = await ready.first;
@@ -126,8 +126,8 @@ class VaultService implements NoteStore {
     _isolate.kill(priority: Isolate.immediate);
   }
 
-  static void _main((String, String, SyncSetup?, SendPort, SendPort) setup) {
-    final (root, indexFile, sync, ready, replies) = setup;
+  static void _main((String, String, SyncSetup?, SendPort, SendPort, SendPort) setup) {
+    final (root, indexFile, sync, ready, replies, owner) = setup;
     final Vault vault;
     try {
       vault = Vault(Directory(root), File(indexFile));
@@ -146,8 +146,9 @@ class VaultService implements NoteStore {
         engine = SyncEngine(
           vault,
           sync,
-          // Many notes may arrive at once.
-          onNotes: () => soon ??= Timer(const Duration(milliseconds: 80), () {
+          // Many notes may arrive at once, and each time the app lists them all.
+          onNotes: () => soon ??=
+              Timer(Duration(milliseconds: engine?.isFilling ?? false ? 1000 : 80), () {
             soon = null;
             replies.send(null);
           }),
@@ -186,6 +187,22 @@ class VaultService implements NoteStore {
       // Without watching, changes show up at the next start.
     }
 
+    // If the app goes without a word, this must not go on alone: the next one to
+    // open the notes would then not be the only one.
+    final left = ReceivePort();
+    Isolate(owner).addOnExitListener(left.sendPort);
+    left.listen((_) async {
+      quiet?.cancel();
+      soon?.cancel();
+      commands.close();
+      try {
+        await engine?.stop();
+        vault.close();
+      } finally {
+        Isolate.exit();
+      }
+    });
+
     void failed(int id, Object error, StackTrace stack) => replies.send(
         (id, null, error is VaultException ? error : VaultException('$error'), stack));
 
@@ -205,6 +222,7 @@ class VaultService implements NoteStore {
         soon?.cancel();
         unawaited(watching?.cancel());
         commands.close();
+        left.close();
         await engine?.stop();
       }
       try {
@@ -245,6 +263,10 @@ class _Sync implements SyncControl {
   static Future<String> Function(SyncEngine) _enter(String code) =>
       (engine) => engine.enterCode(code);
   static void Function(SyncEngine) _remove(String id) => (engine) => engine.remove(id);
+  static Future<String> _fetch(SyncEngine engine) =>
+      engine.updater?.fetch() ?? Future.error(const VaultException('There is no new version.'));
+  static void Function(SyncEngine) _look(String? folder) =>
+      (engine) => engine.updater?.folder = folder;
   static Future<void> _open(SyncEngine engine) => engine.openPairing();
   static void _close(SyncEngine engine) => engine.closePairing();
   static void _show(SyncEngine engine) => engine.showCode();
@@ -264,6 +286,10 @@ class _Sync implements SyncControl {
   Future<String> enterCode(String code) => _service._call(_enter(code));
   @override
   Future<void> removeDevice(String id) => _service._call(_remove(id));
+  @override
+  Future<String> fetchUpdate() => _service._call(_fetch);
+  @override
+  Future<void> setUpdateFolder(String? folder) => _service._call(_look(folder));
   @override
   Future<void> wake() => _service._call(_wake);
   @override

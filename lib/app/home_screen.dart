@@ -10,16 +10,18 @@ import '../editor/note_editor.dart';
 import 'device.dart' as device;
 import 'note_list.dart';
 import 'notes_model.dart';
+import 'update_bar.dart';
 
 /// The list beside the editor, or one at a time on a narrow screen.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.model, required this.onSettings, this.onSync});
+  const HomeScreen({super.key, required this.model, required this.onSettings, this.onSync, this.onUpdate});
 
   final NotesModel model;
   final VoidCallback onSettings;
 
   /// Null if there is nothing to sync with.
   final VoidCallback? onSync;
+  final InstallUpdate? onUpdate;
 
   static const twoPanes = 720.0;
 
@@ -131,6 +133,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onNew: _new,
                 onSettings: widget.onSettings,
                 onSync: widget.onSync,
+                onUpdate: widget.onUpdate,
                 narrow: !wide,
               );
               return ListenableBuilder(

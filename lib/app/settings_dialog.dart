@@ -4,22 +4,34 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/theme.dart';
+import '../update/version.dart';
+import '../vault/note_store.dart';
 import 'device.dart' as device;
 import 'settings.dart';
+import 'update_bar.dart';
 
 class SettingsDialog extends StatelessWidget {
   const SettingsDialog({
     super.key,
     required this.settings,
+    required this.sync,
+    required this.onUpdate,
     required this.onFolder,
     required this.onDeleted,
   });
 
   final Settings settings;
+  final SyncControl? sync;
+  final InstallUpdate onUpdate;
   final ValueChanged<String> onFolder;
 
   /// Shows the deleted notes.
   final VoidCallback onDeleted;
+
+  void _look(String? folder) {
+    settings.updateFolder = folder;
+    sync?.setUpdateFolder(folder);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -85,6 +97,40 @@ class SettingsDialog extends StatelessWidget {
                     onPressed: () => chooseFolder(settings.folder, onFolder),
                     child: const Text('Choose folder'),
                   ),
+                ],
+                if (sync case final sync?) ...[
+                  const SizedBox(height: 24),
+                  const Text('Updates', style: Type.strong),
+                  const SizedBox(height: 4),
+                  UpdateBar(
+                    sync: sync,
+                    onUpdate: onUpdate,
+                    none: Text('You have version $appVersion. No newer one was found.',
+                        style: Type.body.copyWith(color: p.quiet)),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    settings.updateFolder == null
+                        ? 'New versions come from a paired computer.'
+                        : 'New versions come from this folder, and paired devices get them from here:\n'
+                            '${settings.updateFolder}',
+                    style: Type.small.copyWith(color: p.quiet),
+                  ),
+                  if (Platform.isWindows) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton(
+                          onPressed: () => chooseFolder(settings.updateFolder ?? settings.folder, _look),
+                          child: const Text('Choose folder for updates'),
+                        ),
+                        if (settings.updateFolder != null)
+                          TextButton(onPressed: () => _look(null), child: const Text('Use no folder')),
+                      ],
+                    ),
+                  ],
                 ],
                 const SizedBox(height: 24),
                 OutlinedButton(onPressed: onDeleted, child: const Text('Show deleted notes')),

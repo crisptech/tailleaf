@@ -50,6 +50,7 @@ class SyncButton extends StatelessWidget {
     }
     if (!state.network) return 'Tailscale is off';
     if (state.left > 0) return '${state.left} still to sync';
+    if (state.comparing) return 'comparing';
     final connected = [for (final d in state.devices) if (d.connected) d.name];
     if (connected.isEmpty) return 'not connected';
     return connected.length == state.devices.length
@@ -62,6 +63,7 @@ class SyncButton extends StatelessWidget {
     if (state.problem != null) return state.problem!;
     if (!state.network) return 'Sync is waiting: Tailscale is not connected';
     if (state.left > 0) return 'Syncing: ${state.left} left';
+    if (state.comparing) return 'Comparing notes';
     final connected = [for (final d in state.devices) if (d.connected) d.name];
     return connected.isEmpty
         ? 'Sync is waiting for the other device'
@@ -316,7 +318,10 @@ class _DeviceRow extends StatelessWidget {
 
   String _status(BuildContext context) {
     if (device.problem != null) return device.problem!;
-    if (device.connected) return device.left > 0 ? '${device.left} notes left' : 'Connected, up to date';
+    if (device.connected) {
+      if (device.left > 0) return '${device.left} notes left';
+      return device.comparing ? 'Connected, comparing notes' : 'Connected, up to date';
+    }
     final seen = device.seen;
     if (seen == null) return 'Not connected yet';
     final time = TimeOfDay.fromDateTime(seen).format(context);

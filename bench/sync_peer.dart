@@ -2,6 +2,8 @@
 ///
 ///   dart run bench/sync_peer.dart FOLDER [ADDRESS] [ADDRESS THAT OTHERS CALL]
 ///
+/// With the folder of an update in TAILLEAF_UPDATES it offers that to the phone.
+///
 /// Shows a pairing code if no device is paired, then prints every change. Lines
 /// typed here: "w PATH TEXT" adds a line to a note, "q" ends it.
 library;
@@ -11,11 +13,14 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:tailleaf/sync/sync_engine.dart';
+import 'package:tailleaf/update/updater.dart';
+import 'package:tailleaf/update/version.dart';
 import 'package:tailleaf/vault/vault_service.dart';
 
 Future<void> main(List<String> args) async {
   final root = args[0];
   final data = p.join(root, '.tailleaf');
+  final updates = Platform.environment['TAILLEAF_UPDATES'];
   Directory(data).createSync(recursive: true);
   final watch = Stopwatch()..start();
   // ignore: avoid_print
@@ -30,6 +35,10 @@ Future<void> main(List<String> args) async {
       mobile: false,
       address: args.elementAtOrNull(1),
       shownAddress: args.elementAtOrNull(2),
+      update: updates == null
+          ? null
+          : UpdateSetup(
+              home: p.join(data, 'update'), platform: 'windows_x64', build: appBuild, folder: updates),
     ),
   );
   final sync = service.sync!;

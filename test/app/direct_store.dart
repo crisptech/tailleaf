@@ -57,7 +57,7 @@ class DirectStore implements NoteStore {
   Future<String> restore(String trashed, String path) =>
       _run(() => vault.restore(trashed, path), writes: true);
   @override
-  SyncControl? get sync => null;
+  SyncControl? sync;
   @override
   Future<void> stop() async {
     vault.close();

@@ -1,3 +1,5 @@
+import '../update/update_state.dart';
+
 /// What the screens show about sync. Simple values, so that it can be sent
 /// between isolates.
 class SyncState {
@@ -7,6 +9,7 @@ class SyncState {
     this.code,
     this.codeEnds,
     this.problem,
+    this.update,
   });
 
   /// False if Tailscale is not connected on this device.
@@ -19,6 +22,12 @@ class SyncState {
 
   /// Why sync cannot run at all.
   final String? problem;
+
+  /// A new version of the app that this device can get.
+  final UpdateState? update;
+
+  /// Whether a connected device has not said yet what it has.
+  bool get comparing => devices.any((d) => d.comparing);
 
   bool get anyConnected => devices.any((d) => d.connected);
 
@@ -33,6 +42,7 @@ class DeviceState {
     required this.mobile,
     required this.connected,
     required this.left,
+    this.comparing = false,
     this.seen,
     this.problem,
   });
@@ -42,6 +52,9 @@ class DeviceState {
   final bool mobile;
   final bool connected;
   final int left;
+
+  /// Connected, but not known yet which notes differ.
+  final bool comparing;
 
   /// When it was last connected.
   final DateTime? seen;

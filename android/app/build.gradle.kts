@@ -14,6 +14,10 @@ val signing = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
+// TAILLEAF_TEST_APP=1 builds "Tailleaf Test", which has its own storage and sits
+// next to the real app, so that measurements never touch real notes.
+val testApp = providers.environmentVariable("TAILLEAF_TEST_APP").orNull == "1"
+
 android {
     namespace = "io.github.crisptech.tailleaf"
     compileSdk = flutter.compileSdkVersion
@@ -25,7 +29,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.github.crisptech.tailleaf"
+        applicationId = "io.github.crisptech.tailleaf" + if (testApp) ".test" else ""
+        manifestPlaceholders["appName"] = if (testApp) "Tailleaf Test" else "Tailleaf"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION

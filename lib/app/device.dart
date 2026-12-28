@@ -31,6 +31,40 @@ List<String> get _test => switch (Platform.environment['TAILLEAF_NET'] ?? _testN
 String? get testAddress => _test.firstOrNull;
 String? get testShownAddress => _test.length < 2 ? null : _test[1];
 
+/// Replaces this app with the one in [file], which has been checked. If it works,
+/// the app ends. Returns why it did not work.
+Future<String?> install(String file) async {
+  if (Platform.isWindows) {
+    try {
+      // It waits until this app is gone, puts the files where this one is, and
+      // opens the new one.
+      await Process.start(
+        file,
+        [
+          '/SILENT',
+          '/SUPPRESSMSGBOXES',
+          '/NORESTART',
+          '/UPDATE=1',
+          '/PID=$pid',
+          '/DIR=${p.dirname(Platform.resolvedExecutable)}',
+        ],
+        mode: ProcessStartMode.detached,
+      );
+    } on ProcessException catch (e) {
+      return 'Windows could not start the installer: ${e.message}';
+    }
+    await _channel.invokeMethod<void>('close');
+    return null;
+  }
+  try {
+    return await _channel.invokeMethod<String>('install', file);
+  } on PlatformException catch (e) {
+    return 'Android could not install it: ${e.message}';
+  } on MissingPluginException {
+    return 'This device cannot update the app.';
+  }
+}
+
 /// Whether the drive that holds [folder] is encrypted. Null if Windows does not say.
 Future<bool?> isEncrypted(String folder) async {
   if (!Platform.isWindows) return null;

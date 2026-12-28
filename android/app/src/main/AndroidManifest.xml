@@ -1,13 +1,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Only to reach your own devices over Tailscale. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- To update itself with a version from a paired device. Android still asks. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/no_backup"
-        android:label="Tailleaf"
+        android:label="${appName}"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <receiver android:name=".AppUpdate" android:exported="false"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"

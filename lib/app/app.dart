@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:ffi' show Abi;
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/theme.dart';
 import '../sync/sync_engine.dart';
+import '../update/updater.dart';
+import '../update/version.dart';
 import '../vault/note_store.dart';
 import '../vault/vault.dart';
 import '../vault/vault_service.dart';
@@ -27,14 +31,29 @@ Future<NoteStore> _openFolder(Settings settings) async => VaultService.start(
         mobile: device.isMobile,
         address: device.testAddress,
         shownAddress: device.testShownAddress,
+        update: UpdateSetup(
+          home: settings.updateHome,
+          platform: '${Abi.current()}',
+          build: appBuild,
+          folder: settings.updateFolder,
+        ),
       ),
     );
 
 class TailleafApp extends StatefulWidget {
-  const TailleafApp({super.key, required this.settings, this.openStore = _openFolder, this.onReady});
+  const TailleafApp({
+    super.key,
+    required this.settings,
+    this.openStore = _openFolder,
+    this.install = device.install,
+    this.onReady,
+  });
 
   final Settings settings;
   final OpenStore openStore;
+
+  /// Replaces the app with the one in this file, or says why not.
+  final Future<String?> Function(String file) install;
 
   /// Called when there is something to see. May be called again.
   final VoidCallback? onReady;
@@ -48,6 +67,14 @@ class _TailleafAppState extends State<TailleafApp> {
   late final AppLifecycleListener _lifecycle;
   NotesModel? _model;
   String? _problem;
+  bool _inFront = true;
+
+  /// The update that runs, whichever button started it.
+  Future<String?>? _updating;
+
+  /// Waits for the system to say how the installation went.
+  Completer<String?>? _installing;
+  Timer? _noAnswer;
 
   Settings get _settings => widget.settings;
 
@@ -56,19 +83,43 @@ class _TailleafAppState extends State<TailleafApp> {
     super.initState();
     _lifecycle = AppLifecycleListener(
       onExitRequested: _exit,
-      onInactive: () => _model?.save(),
-      onResume: () => _model?.sync?.wake(),
+      onInactive: () {
+        _noAnswer?.cancel();
+        _model?.save();
+      },
+      onResume: _resume,
       onPause: () async {
+        _inFront = false;
         await _model?.save();
-        await _model?.sync?.sleep();
+        // Back already, for example on a new screen from Android.
+        if (!_inFront) await _model?.sync?.sleep();
       },
     );
     _start();
   }
 
+  void _resume() {
+    _inFront = true;
+    _model?.sync?.wake();
+    _noAnswer?.cancel();
+    if (_installing != null) {
+      // Android's question can end up behind this app. It then never answers.
+      _noAnswer = Timer(
+        const Duration(seconds: 20),
+        () => _installed('The update is not installed yet.'),
+      );
+    }
+    // Android may have made a new screen, which does not know yet whether the
+    // clock and icons above the app have to be dark. MaterialApp tells when it is
+    // built, if Flutter has forgotten what it told the last screen.
+    SystemChrome.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    setState(() {});
+  }
+
   @override
   void dispose() {
     _lifecycle.dispose();
+    _noAnswer?.cancel();
     _model?.dispose();
     super.dispose();
   }
@@ -139,6 +190,33 @@ class _TailleafAppState extends State<TailleafApp> {
     return leave ?? false ? AppExitResponse.exit : AppExitResponse.cancel;
   }
 
+  /// Gets the new version and lets it replace this one.
+  Future<String?> _update() =>
+      _updating ??= _replaceApp().whenComplete(() => _updating = null);
+
+  void _installed(String? problem) {
+    _noAnswer?.cancel();
+    _installing?.complete(problem);
+    _installing = null;
+  }
+
+  Future<String?> _replaceApp() async {
+    final model = _model!;
+    try {
+      final file = await model.sync!.fetchUpdate();
+      // On a phone the note stays open, in case the owner says no.
+      final saved = device.isMobile ? await model.save() : await model.closeNote();
+      if (!saved) return 'Your last changes are not saved, so nothing was installed.';
+      final installing = _installing = Completer<String?>();
+      unawaited(widget.install(file).then((problem) {
+        if (_installing == installing) _installed(problem);
+      }));
+      return await installing.future;
+    } on VaultException catch (e) {
+      return e.message;
+    }
+  }
+
   void _openSync() => showDialog<void>(
         context: _navigator.currentContext!,
         builder: (context) => SyncDialog(sync: _model!.sync!),
@@ -148,6 +226,8 @@ class _TailleafAppState extends State<TailleafApp> {
         context: _navigator.currentContext!,
         builder: (context) => SettingsDialog(
           settings: _settings,
+          sync: _model?.sync,
+          onUpdate: _update,
           onFolder: (folder) {
             Navigator.of(context).pop();
             _useFolder(folder);
@@ -183,6 +263,7 @@ class _TailleafAppState extends State<TailleafApp> {
                 model: model,
                 onSettings: _openSettings,
                 onSync: model.sync == null ? null : _openSync,
+                onUpdate: _update,
               ),
             (_, final problem?) => _Problem(
                 message: problem,

@@ -8,8 +8,11 @@ import 'package:path/path.dart' as p;
 import 'package:tailleaf/sync/pairing_code.dart';
 import 'package:tailleaf/sync/sync_engine.dart';
 import 'package:tailleaf/sync/sync_state.dart';
+import 'package:tailleaf/update/updater.dart';
 import 'package:tailleaf/vault/vault.dart';
 import 'package:tailleaf/vault/vault_service.dart';
+
+import '../update/maker.dart';
 
 /// Two complete apps without screens, connected over real sockets on this computer.
 void main() {
@@ -26,7 +29,7 @@ void main() {
     home.deleteSync(recursive: true);
   });
 
-  Future<VaultService> start(String name, {bool mobile = false, String? shown}) async {
+  Future<VaultService> start(String name, {bool mobile = false, String? shown, UpdateSetup? update}) async {
     final service = await VaultService.start(
       root: p.join(home.path, name),
       indexFile: p.join(home.path, '$name.db'),
@@ -37,6 +40,7 @@ void main() {
         address: '127.0.0.1',
         shownAddress: shown,
         port: port,
+        update: update,
       ),
     );
     running.add(service);
@@ -196,6 +200,24 @@ void main() {
     expect(await phone.list(), isEmpty);
   });
 
+  test('once a connection is closed, nothing more comes out of it', () async {
+    final pc = await start('PC');
+    for (var i = 0; i < 1000; i++) {
+      File(p.join(home.path, 'PC', 'Note $i.md')).writeAsStringSync('# Note $i\n\n${'text $i ' * 200}');
+    }
+    await pc.refresh();
+    final phone = await start('Phone', mobile: true);
+    await pair(pc, phone);
+    int files() => Directory(p.join(home.path, 'Phone')).listSync().whereType<File>().length;
+    await until(() async => files() > 20, 'the first notes');
+    await phone.sync!.removeDevice(phone.sync!.state!.devices.single.id);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final then = files();
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    expect(then, lessThan(1000), reason: 'it was in the middle');
+    expect(files(), then);
+  });
+
   test('strangers and garbage do no harm', () async {
     final pc = await start('PC');
     final phone = await start('Phone', mobile: true);
@@ -291,6 +313,42 @@ void main() {
     await proxy.close();
   });
 
+  test('a new version of the app reaches the phone while notes go on', () async {
+    final maker = Maker(1);
+    final random = Random(1);
+    final apk = Uint8List.fromList([for (var i = 0; i < 19 << 20; i++) random.nextInt(256)]);
+    final dist = Directory(p.join(home.path, 'dist'));
+    UpdateSetup update(String name, String platform, String? folder) => UpdateSetup(
+        home: p.join(home.path, '$name-update'),
+        platform: platform,
+        build: 3,
+        folder: folder,
+        key: maker.key);
+    final pc = await start('PC', update: update('PC', 'windows_x64', dist.path));
+    final phone = await start('Phone', mobile: true, update: update('Phone', 'android_arm64', null));
+    await pair(pc, phone);
+    expect(phone.sync!.state!.update, isNull);
+
+    maker.release(dist, 4, {'windows_x64': ('new.exe', [1, 2, 3]), 'android_arm64': ('new.apk', apk)});
+    await pc.sync!.setUpdateFolder(null);
+    await pc.sync!.setUpdateFolder(dist.path);
+    await state(pc, (x) => x.update?.version == '0.4.0', 'offered on the PC');
+    await state(phone, (x) => x.update?.version == '0.4.0', 'offered on the phone');
+
+    final done = <double>[];
+    final heard = phone.sync!.states.listen((s) => done.add(s.update?.done ?? 0));
+    final watch = Stopwatch()..start();
+    final fetched = phone.sync!.fetchUpdate();
+    await pc.create('written meanwhile');
+    await until(() async => (await phone.list()).isNotEmpty, 'the note');
+    final note = watch.elapsedMilliseconds;
+    expect(File(await fetched).readAsBytesSync(), apk);
+    // ignore: avoid_print
+    print('19 MB in ${watch.elapsedMilliseconds} ms, a note meanwhile after $note ms, ${done.length} steps shown');
+    expect(File(await pc.sync!.fetchUpdate()).readAsBytesSync(), [1, 2, 3]);
+    await heard.cancel();
+  });
+
   test('1,000 notes arrive', () async {
     final pc = await start('PC');
     final folder = Directory(p.join(home.path, 'PC'));
@@ -302,6 +360,10 @@ void main() {
     final watch = Stopwatch()..start();
     await pair(pc, phone);
     await until(() async => (await phone.list()).length == 1000, '1,000 notes');
+    await until(
+        () async => [pc, phone].every((s) =>
+            s.sync!.state!.left == 0 && s.sync!.state!.anyConnected && !s.sync!.state!.comparing),
+        'both say that they are in sync');
     // ignore: avoid_print
     print('1,000 notes in ${watch.elapsedMilliseconds} ms');
   });

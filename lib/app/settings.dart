@@ -15,6 +15,7 @@ class Settings extends ChangeNotifier {
       final values = jsonDecode(_file.readAsStringSync()) as Map<String, Object?>;
       _folder = values['folder'] as String?;
       _lastNote = values['lastNote'] as String?;
+      _updateFolder = values['updateFolder'] as String?;
       _showMarks = values['showMarks'] == true;
       _theme = ThemeMode.values.asNameMap()[values['theme']] ?? ThemeMode.system;
     } catch (_) {
@@ -37,6 +38,7 @@ class Settings extends ChangeNotifier {
   final String _defaultFolder;
   String? _folder;
   String? _lastNote;
+  String? _updateFolder;
   ThemeMode _theme = ThemeMode.system;
   bool _showMarks = false;
 
@@ -49,6 +51,17 @@ class Settings extends ChangeNotifier {
     _lastNote = null;
     _save();
   }
+
+  /// Where new versions of the app appear on this computer.
+  String? get updateFolder => _updateFolder;
+  set updateFolder(String? value) {
+    if (value == _updateFolder) return;
+    _updateFolder = value;
+    _save();
+  }
+
+  /// Fetched updates. Nothing else goes there.
+  String get updateHome => p.join(data.path, 'update');
 
   bool get showMarks => _showMarks;
   set showMarks(bool value) {
@@ -91,6 +104,7 @@ class Settings extends ChangeNotifier {
         utf8.encode(jsonEncode({
           'folder': _folder,
           'lastNote': _lastNote,
+          'updateFolder': ?_updateFolder,
           'theme': _theme.name,
           'showMarks': _showMarks,
         })),

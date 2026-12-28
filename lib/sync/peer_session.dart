@@ -157,6 +157,9 @@ class PeerSession {
         _take(version, bytes ?? (version.deleted ? null : Uint8List(0)));
       case 'none':
         _wanted.remove(values['id']);
+      case 'pong':
+        // The other one had nothing to compare: an answer comes after all it said.
+        compared = true;
       case 'have':
         if (joins) {
           replica.confirmed(
@@ -191,7 +194,10 @@ class PeerSession {
 
   void _index(List<NoteVersion> theirs) {
     // The newest first, because those are looked at first.
-    theirs.sort((a, b) => b.modified.compareTo(a.modified));
+    // Deleted ones last: one may only be the double of a note that comes with them.
+    theirs.sort((a, b) => a.deleted == b.deleted
+        ? b.modified.compareTo(a.modified)
+        : a.deleted ? 1 : -1);
     final ask = <String>[];
     for (final remote in theirs) {
       final local = replica.book.note(remote.id);

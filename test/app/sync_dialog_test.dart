@@ -43,9 +43,18 @@ class FakeSync implements SyncControl {
   }
 
   @override
-  Future<void> wake() async {}
+  Future<String> fetchUpdate() async {
+    calls.add('fetch');
+    if (refuse != null) throw VaultException(refuse!);
+    return 'new.exe';
+  }
+
   @override
-  Future<void> sleep() async {}
+  Future<void> setUpdateFolder(String? folder) async => calls.add('folder $folder');
+  @override
+  Future<void> wake() async => calls.add('wake');
+  @override
+  Future<void> sleep() async => calls.add('sleep');
 }
 
 const phone = DeviceState(id: 'x', name: 'Phone', mobile: true, connected: true, left: 0);
@@ -117,6 +126,10 @@ void main() {
         contains('Tailscale is not connected'));
     expect(SyncButton.words(const SyncState()), isNull);
     expect(SyncButton.words(const SyncState(devices: [phone])), 'in sync');
+    const early = DeviceState(
+        id: 'x', name: 'Phone', mobile: true, connected: true, left: 0, comparing: true);
+    expect(SyncButton.words(const SyncState(devices: [early])), 'comparing');
+    expect(SyncButton.summary(const SyncState(devices: [early])), 'Comparing notes');
     expect(SyncButton.words(const SyncState(network: false, devices: [phone])), 'Tailscale is off');
     const away = DeviceState(id: 'x', name: 'Laptop', mobile: false, connected: false, left: 0);
     expect(SyncButton.words(const SyncState(devices: [away])), 'not connected');

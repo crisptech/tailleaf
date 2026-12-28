@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0 (2026-12-27)
+
+- Updates inside the app. When there is a new version, a line below the notes says so, with a button that
+  installs it. On Windows, choose the folder where new versions appear once, under **Settings, Updates**.
+  The phone gets them from the paired PC over Tailscale, so the app still contacts no server. Every update is
+  checked for the signature of its maker first. On Windows it takes about 2 seconds.
+- Fixed on Android: when the system restarted the screen, for example after a new wallpaper, a second copy
+  of the app could work on the same notes. Now there is always only one.
+- Fixed: if the app was stopped while notes arrived, a note that nobody had deleted could move to the trash
+  of the other device, and stay there until the two connected again. Its text was not lost.
+- The app stays where it was when the system restarts the screen, open dialogs included.
+- Notes and progress show up about once a second while many notes arrive. With a slow phone, simulated on a
+  PC, the first notes show after 1.3 s instead of 6.9 s.
+- Fixed: a device that was removed in the middle of a sync could still bring a few notes.
+- The app says "comparing" until both devices know which notes differ, and only then "in sync".
+
 ## 0.1.0 (2026-12-27)
 
 - Sync between your own devices over Tailscale, without a server or an account. Pair two devices once

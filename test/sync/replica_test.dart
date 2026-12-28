@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -119,6 +120,22 @@ void main() {
     await sync(a, b);
     expect(a.files().length, 10);
     expectSame([a, b]);
+  });
+
+  test('comparing ends, also if the other device has nothing to say', () async {
+    final a = device('PC'), b = device('Phone'), c = device('Laptop');
+    write(a, 'One.md', 'one');
+    await sync(a, c);
+    final wire = Wire(a, b);
+    // The note comes from the laptop before the PC and the phone have compared.
+    await sync(b, c);
+    expect(a.sessions[b.book.me]!.compared, isFalse);
+    await settle([wire], Random(1));
+    expect(b.sessions[a.book.me]!.compared, isTrue);
+    a.sessions[b.book.me]!.receive((values: {'t': 'pong'}, bytes: null));
+    expect(a.sessions[b.book.me]!.compared, isTrue);
+    wire.cut();
+    expectSame([a, b, c]);
   });
 
   test('names from another device cannot leave the folder', () {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -8,11 +9,15 @@ import 'package:tailleaf/app/app.dart';
 import 'package:tailleaf/app/device.dart' as device;
 import 'package:tailleaf/app/note_list.dart';
 import 'package:tailleaf/app/settings.dart';
+import 'package:tailleaf/app/update_bar.dart';
 import 'package:tailleaf/design/theme.dart';
 import 'package:tailleaf/editor/note_editor.dart';
+import 'package:tailleaf/sync/sync_state.dart';
+import 'package:tailleaf/update/update_state.dart';
 import 'package:tailleaf/vault/vault.dart';
 
 import 'direct_store.dart';
+import 'sync_dialog_test.dart' show FakeSync;
 
 double contrast(Color a, Color b) {
   final x = a.computeLuminance() + 0.05, y = b.computeLuminance() + 0.05;
@@ -32,13 +37,18 @@ void main() {
   });
   tearDown(() => temp.deleteSync(recursive: true));
 
-  Future<void> start(WidgetTester tester, {Size size = const Size(1100, 700)}) async {
+  Future<void> start(
+    WidgetTester tester, {
+    Size size = const Size(1100, 700),
+    Future<String?> Function(String file)? install,
+  }) async {
     tester.view
       ..physicalSize = size
       ..devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(TailleafApp(
       settings: settings,
+      install: install ?? (_) async => fail('nothing to install'),
       openStore: (_) async =>
           store = DirectStore(Vault(root, File(p.join(temp.path, 'index.db')))),
     ));
@@ -76,6 +86,126 @@ void main() {
     }
     expect(contrast(Palette.dark.accent, Palette.light.ink), greaterThanOrEqualTo(4.5));
     expect(contrast(Palette.light.accent, Palette.dark.ink), greaterThanOrEqualTo(4.5));
+  });
+
+  testWidgets('a new version is one line, says how far it is, and why it failed', (tester) async {
+    final sync = FakeSync()..state = const SyncState();
+    var answer = Completer<String?>();
+    await tester.pumpWidget(MaterialApp(
+      theme: themeFor(Brightness.light),
+      home: Scaffold(body: UpdateBar(sync: sync, onUpdate: () => answer.future)),
+    ));
+    expect(find.byType(FilledButton), findsNothing, reason: 'nothing to say');
+
+    sync.put(const SyncState(update: UpdateState(version: '0.3.0')));
+    await tester.pump();
+    expect(find.text('Version 0.3.0 is ready'), findsOneWidget);
+    await tester.tap(find.text('Update'));
+    sync.put(const SyncState(update: UpdateState(version: '0.3.0', done: 0.456)));
+    await tester.pump();
+    expect(find.text('Getting version 0.3.0, 45%'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.byType(FilledButton)).enabled, isFalse);
+    sync.put(const SyncState(update: UpdateState(version: '0.3.0')));
+    await tester.pump();
+    expect(find.text('Installing version 0.3.0'), findsOneWidget);
+
+    answer.complete('The update was not installed.');
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('The update was not installed.'), findsOneWidget);
+    answer = Completer();
+    await tester.tap(find.text('Try again'));
+    await tester.pump();
+    expect(find.text('Installing version 0.3.0'), findsOneWidget);
+  });
+
+  testWidgets('an installation that never answers can be tried again', (tester) async {
+    final tries = <Completer<String?>>[];
+    await start(tester, size: const Size(400, 800), install: (_) {
+      tries.add(Completer());
+      return tries.last.future;
+    });
+    store.sync = FakeSync()..state = const SyncState(update: UpdateState(version: '0.3.0'));
+    void go(List<AppLifecycleState> states) =>
+        states.forEach(tester.binding.handleAppLifecycleStateChanged);
+    const away = [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused];
+    const back = [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed];
+    go([...away, ...back]);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Update'));
+    await tester.pump();
+    await tester.pump(const Duration(minutes: 1));
+    expect(find.text('Installing version 0.3.0'), findsOneWidget, reason: 'never left');
+
+    // The owner reads Android's question for a while, then opens the app again.
+    go(away);
+    await tester.pump(const Duration(minutes: 1));
+    go(back);
+    await tester.pump(const Duration(seconds: 19));
+    expect(find.text('Installing version 0.3.0'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.text('The update is not installed yet.'), findsOneWidget);
+
+    await tester.tap(find.text('Try again'));
+    await tester.pump();
+    expect(tries, hasLength(2));
+    tries.first.complete('Too late, from the first try.');
+    await tester.pump();
+    expect(find.text('Installing version 0.3.0'), findsOneWidget);
+    tries.last.complete('The update was not installed.');
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('The update was not installed.'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('leaving and coming straight back does not put sync to sleep', (tester) async {
+    await start(tester, size: const Size(400, 800));
+    final sync = store.sync = FakeSync();
+    void go(List<AppLifecycleState> states) =>
+        states.forEach(tester.binding.handleAppLifecycleStateChanged);
+    const away = [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused];
+    const back = [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed];
+
+    // As when Android makes a new screen: the last save is not done yet.
+    go([...away, ...back]);
+    await tester.pumpAndSettle();
+    expect(sync.calls.last, 'wake');
+
+    go(away);
+    await tester.pump();
+    await tester.pump();
+    expect(sync.calls.last, 'sleep');
+    go(back);
+    await tester.pumpAndSettle();
+    expect(sync.calls.last, 'wake');
+    await close(tester);
+  });
+
+  testWidgets('back in front, the system hears again which colour its icons need', (tester) async {
+    await start(tester, size: const Size(400, 800));
+    var told = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setSystemUIOverlayStyle') told++;
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    for (final state in const [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pumpAndSettle();
+    expect(told, 1);
+    await close(tester);
   });
 
   testWidgets('one key from start to a new note, which saves itself', (tester) async {

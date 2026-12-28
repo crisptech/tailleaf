@@ -43,6 +43,12 @@ abstract interface class SyncControl {
   Future<String> enterCode(String code);
   Future<void> removeDevice(String id);
 
+  /// Brings the new version of the app here. Returns the checked file.
+  Future<String> fetchUpdate();
+
+  /// Where new versions appear on this computer, or null.
+  Future<void> setUpdateFolder(String? folder);
+
   /// The app came to the front, or left it.
   Future<void> wake();
   Future<void> sleep();

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import '../update/updater.dart';
 import '../vault/vault.dart';
 import 'pairing_code.dart';
 import 'peer_session.dart';
@@ -23,6 +24,7 @@ class SyncSetup {
     this.address,
     this.shownAddress,
     this.port = 47800,
+    this.update,
   });
 
   final String bookFile;
@@ -37,6 +39,9 @@ class SyncSetup {
   /// What others have to call to reach [address], if that differs.
   final String? shownAddress;
   final int port;
+
+  /// How to find new versions of the app. Null if it cannot replace itself.
+  final UpdateSetup? update;
 }
 
 /// Finds the paired devices, keeps connections to them and pairs new ones.
@@ -49,6 +54,7 @@ class SyncEngine {
     book = SyncBook.open(File(setup.bookFile));
     replica = Replica(vault, book, announce: _announce);
     _devices = book.devices();
+    if (setup.update case final update?) updater = Updater(update, onChange: _tell);
     _tick();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
@@ -68,6 +74,8 @@ class SyncEngine {
 
   late final SyncBook book;
   late final Replica replica;
+  Updater? updater;
+  DateTime _nextVersionLook = DateTime(0);
   late final Timer _timer;
   late List<Device> _devices;
 
@@ -106,6 +114,7 @@ class SyncEngine {
         problem: _bindProblem,
         code: _code?.toString(),
         codeEnds: _codeEnds,
+        update: updater?.state,
         devices: [
           for (final d in _devices)
             DeviceState(
@@ -114,11 +123,15 @@ class SyncEngine {
               mobile: d.mobile,
               connected: _links.containsKey(d.id),
               left: _links[d.id]?.session.left ?? 0,
+              comparing: !(_links[d.id]?.session.compared ?? true),
               seen: d.seen,
               problem: _links[d.id]?.session.problem ?? _problems[d.id],
             ),
         ],
       );
+
+  /// Whether many notes are arriving.
+  bool get isFilling => _links.values.any((link) => link.session.left > 10);
 
   void _putDevice(Device device) {
     book.putDevice(device);
@@ -206,6 +219,10 @@ class SyncEngine {
     if (_ticking || _stopped || !_awake) return;
     _ticking = true;
     try {
+      if (updater != null && DateTime.now().isAfter(_nextVersionLook)) {
+        _nextVersionLook = DateTime.now().add(const Duration(seconds: 10));
+        unawaited(updater!.look());
+      }
       await _look();
       if (_stopped) return;
       final now = DateTime.now();
@@ -532,6 +549,8 @@ class _Link {
   Stopwatch? _waiting;
   DateTime? _again;
   int _shown = -1;
+  bool _compared = false;
+  bool _closed = false;
 
   void _send(Message message) {
     _sinceSent.reset();
@@ -547,20 +566,37 @@ class _Link {
   void _progress() {
     // Once a second is enough while many notes arrive.
     final left = session.left;
-    if (left == _shown || left > 0 && _shown > 0 && left % 25 != 0) return;
+    final compared = session.compared;
+    if (compared == _compared &&
+        (left == _shown || left > 0 && _shown > 0 && left % 25 != 0)) {
+      return;
+    }
     _shown = left;
+    _compared = compared;
     engine._tell();
   }
 
   Future<void> run() async {
     session.start();
+    engine.updater?.connected(_send);
+    final busy = Stopwatch()..start();
     try {
       while (true) {
         final message = await wire.read();
+        // More may have arrived already. The next connection brings it again.
+        if (_closed) return;
         if (message.values['t'] == 'ping') {
           _send((values: {'t': 'pong'}, bytes: null));
+        } else if ((message.values['t']! as String).startsWith('update')) {
+          engine.updater?.receive(_send, message);
         } else {
           session.receive(message);
+          // Many notes may be here already. Timers and the app get a turn now and
+          // then, so that notes and progress show before the last one is in.
+          if (busy.elapsedMilliseconds > 100) {
+            await Future<void>.delayed(Duration.zero);
+            busy.reset();
+          }
         }
       }
     } catch (_) {
@@ -593,8 +629,10 @@ class _Link {
   }
 
   void close() {
+    _closed = true;
     session.close();
     wire.close();
+    engine.updater?.lost(_send);
     engine._lost(this);
   }
 }

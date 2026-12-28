@@ -1,0 +1,293 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+
+import '../sync/peer_session.dart' show Message;
+import '../vault/vault.dart' show VaultException;
+import 'key.dart';
+import 'update_offer.dart';
+import 'update_state.dart';
+
+/// What the updater has to know. Can be sent to another isolate.
+class UpdateSetup {
+  const UpdateSetup({
+    required this.home,
+    required this.platform,
+    required this.build,
+    this.folder,
+    this.key = updateKey,
+  });
+
+  /// Fetched files are kept here. Nothing else may be in it.
+  final String home;
+  final String platform;
+  final int build;
+
+  /// Where new versions appear on this computer, if anywhere.
+  final String? folder;
+  final String key;
+}
+
+/// Finds new versions in a folder of this computer or on a paired device, fetches
+/// them, and passes on those from the folder. It asks no server.
+///
+/// Everything is checked against the signature here, so neither the folder nor
+/// the other device has to be trusted.
+class Updater {
+  Updater(this.setup, {required this.onChange}) : _folder = setup.folder {
+    _clear();
+  }
+
+  static const partLength = 256 << 10;
+  static const _patience = Duration(seconds: 20);
+
+  final UpdateSetup setup;
+  final void Function() onChange;
+
+  String? _folder;
+
+  /// What the folder has, and when its file was written.
+  UpdateOffer? _own;
+  DateTime? _read;
+
+  /// What paired devices have. The key sends to them.
+  final _others = <void Function(Message), UpdateOffer>{};
+  final _peers = <void Function(Message)>{};
+
+  double? _done;
+  String? _problem;
+  Future<String>? _fetching;
+  Completer<Uint8List>? _part;
+  ({void Function(Message) from, String hash, int at})? _asked;
+
+  bool _fits(UpdateOffer? offer) =>
+      offer != null && offer.build > setup.build && offer.files.containsKey(setup.platform);
+
+  /// The newest, and where it is. The folder first, because that is quicker.
+  ({UpdateOffer offer, void Function(Message)? from})? get _best {
+    ({UpdateOffer offer, void Function(Message)? from})? best;
+    if (_fits(_own)) best = (offer: _own!, from: null);
+    for (final MapEntry(key: from, value: offer) in _others.entries) {
+      if (_fits(offer) && offer.build > (best?.offer.build ?? 0)) best = (offer: offer, from: from);
+    }
+    return best;
+  }
+
+  UpdateState? get state {
+    final best = _best;
+    return best == null
+        ? null
+        : UpdateState(version: best.offer.version, done: _done, problem: _problem);
+  }
+
+  // ------------------------------------------------------------------ folder
+
+  set folder(String? value) {
+    if (value == _folder) return;
+    _folder = value;
+    _read = null;
+    unawaited(look());
+  }
+
+  /// Reads the folder again if something changed there.
+  Future<void> look() async {
+    final folder = _folder;
+    final file = folder == null ? null : File(p.join(folder, UpdateOffer.fileName));
+    UpdateOffer? found;
+    DateTime? written;
+    try {
+      if (file != null) {
+        final stat = await file.stat();
+        if (stat.type == FileSystemEntityType.file && stat.size < 1 << 16) {
+          written = stat.modified;
+          if (written == _read) return;
+          found = UpdateOffer.read(await file.readAsString(), key: setup.key);
+        }
+      }
+    } on FileSystemException {
+      // For example a drive that is away. The next look may find it.
+    }
+    if (folder != _folder) return;
+    _read = written;
+    if (found?.text == _own?.text) return;
+    _own = found;
+    _problem = null;
+    _peers.forEach(_offer);
+    onChange();
+  }
+
+  // ------------------------------------------------------------ other devices
+
+  void _offer(void Function(Message) send) =>
+      send((values: {'t': 'update', 'offer': _own?.text ?? ''}, bytes: null));
+
+  void connected(void Function(Message) send) {
+    _peers.add(send);
+    if (_own != null) _offer(send);
+  }
+
+  void lost(void Function(Message) send) {
+    _peers.remove(send);
+    if (_asked?.from == send) _failPart('The connection to the other device broke.');
+    if (_others.remove(send) != null) onChange();
+  }
+
+  void receive(void Function(Message) from, Message message) {
+    final (:values, :bytes) = message;
+    switch (values['t']) {
+      case 'update':
+        final offer = UpdateOffer.read(values['offer']! as String, key: setup.key);
+        if (offer == null) {
+          if (_others.remove(from) == null) return;
+        } else {
+          _others[from] = offer;
+        }
+        onChange();
+      case 'update-part':
+        unawaited(_give(from, values['hash']! as String, values['at']! as int));
+      case 'update-bytes':
+        final asked = _asked;
+        if (asked == null || asked.from != from) return;
+        if (asked.hash != values['hash'] || asked.at != values['at']) return;
+        if (bytes == null) {
+          _failPart('The other device no longer has this version.');
+        } else {
+          _asked = null;
+          _part!.complete(bytes);
+        }
+    }
+  }
+
+  /// Only ever sends what the signed offer in the folder names.
+  Future<void> _give(void Function(Message) to, String hash, int at) async {
+    final file = _own?.files.values.where((f) => f.hash == hash).firstOrNull;
+    final folder = _folder;
+    Uint8List? part;
+    if (file != null && folder != null && at >= 0 && at < file.size) {
+      try {
+        final open = await File(p.join(folder, file.name)).open();
+        try {
+          await open.setPosition(at);
+          part = await open.read(min(partLength, file.size - at));
+        } finally {
+          await open.close();
+        }
+      } on FileSystemException {
+        // Said below.
+      }
+    }
+    if (!_peers.contains(to)) return;
+    to((
+      values: {'t': 'update-bytes', 'hash': hash, 'at': at},
+      bytes: part == null || part.isEmpty ? null : part,
+    ));
+  }
+
+  void _failPart(String why) {
+    _asked = null;
+    final part = _part;
+    if (part != null && !part.isCompleted) part.completeError(VaultException(why));
+  }
+
+  Future<Uint8List> _askPart(void Function(Message) from, String hash, int at) {
+    final part = _part = Completer<Uint8List>();
+    _asked = (from: from, hash: hash, at: at);
+    from((values: {'t': 'update-part', 'hash': hash, 'at': at}, bytes: null));
+    return part.future.timeout(_patience, onTimeout: () {
+      _asked = null;
+      throw const VaultException('The other device does not answer.');
+    });
+  }
+
+  // ------------------------------------------------------------------- fetch
+
+  /// Brings the new version to this device. Returns the checked file.
+  Future<String> fetch() => _fetching ??= _fetch().whenComplete(() {
+        _fetching = null;
+        _done = null;
+        onChange();
+      });
+
+  Future<String> _fetch() async {
+    final best = _best;
+    if (best == null) throw const VaultException('There is no new version.');
+    final file = best.offer.files[setup.platform]!;
+    final ready = File(p.join(setup.home, file.name));
+    // Named after what it must become, so that a broken one can go on later.
+    final part = File(p.join(setup.home, '${file.hash.substring(0, 16)}.part'));
+    _problem = null;
+    _show(0);
+    try {
+      await Directory(setup.home).create(recursive: true);
+      if (await _isRight(ready, file)) return ready.path;
+      var at = await part.exists() ? await part.length() : 0;
+      if (at > file.size) {
+        await part.delete();
+        at = 0;
+      }
+      final from = best.from;
+      final folder = _folder;
+      if (from == null && folder == null) throw const VaultException('There is no new version.');
+      final source = from == null ? await File(p.join(folder!, file.name)).open() : null;
+      final out = await part.open(mode: FileMode.append);
+      try {
+        await source?.setPosition(at);
+        while (at < file.size) {
+          final wanted = min(partLength, file.size - at);
+          final bytes =
+              source == null ? await _askPart(from!, file.hash, at) : await source.read(wanted);
+          if (bytes.isEmpty || bytes.length > wanted) {
+            throw const VaultException('The file of the new version is damaged.');
+          }
+          await out.writeFrom(bytes);
+          at += bytes.length;
+          _show(at / file.size);
+        }
+        await out.flush();
+      } finally {
+        await out.close();
+        await source?.close();
+      }
+      if (!await _isRight(part, file)) {
+        await part.delete();
+        throw const VaultException('The file of the new version is damaged.');
+      }
+      if (await ready.exists()) await ready.delete();
+      return (await part.rename(ready.path)).path;
+    } on VaultException catch (e) {
+      _problem = e.message;
+      rethrow;
+    } on FileSystemException catch (e) {
+      _problem = 'The new version could not be fetched: ${e.osError?.message ?? e.message}';
+      throw VaultException(_problem!);
+    }
+  }
+
+  void _show(double done) {
+    // A hundred steps are enough for the screen.
+    if (_done != null && done < 1 && done - _done! < 0.01) return;
+    _done = done;
+    onChange();
+  }
+
+  static Future<bool> _isRight(File file, UpdateFile wanted) async =>
+      await file.exists() &&
+      await file.length() == wanted.size &&
+      '${await sha256.bind(file.openRead()).first}' == wanted.hash;
+
+  /// What is left of the last update. The installer may still hold its file; then
+  /// the next start removes it.
+  void _clear() {
+    try {
+      for (final file in Directory(setup.home).listSync().whereType<File>()) {
+        file.deleteSync();
+      }
+    } on FileSystemException {
+      // Nothing there, or still in use.
+    }
+  }
+}
