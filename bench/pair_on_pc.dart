@@ -1,7 +1,7 @@
-/// Pairs two folders on this computer over its real Tailscale address, so that the app can be
-/// watched while it syncs:
+/// Pairs two folders on this computer over its real Tailscale address, or the one
+/// given, so that the app can be watched while it syncs:
 ///
-///   dart run bench/pair_on_pc.dart APP_FOLDER PEER_FOLDER
+///   dart run bench/pair_on_pc.dart APP_FOLDER PEER_FOLDER [ADDRESS]
 ///
 /// Open the first with TAILLEAF_VAULT_DIR, the second with sync_peer.dart.
 library;
@@ -14,13 +14,14 @@ import 'package:path/path.dart' as p;
 import 'package:tailleaf/sync/sync_engine.dart';
 import 'package:tailleaf/vault/vault_service.dart';
 
-Future<VaultService> _open(String root, String name, String index, String book) async {
+Future<VaultService> _open(
+    String root, String name, String index, String book, String? address) async {
   final data = p.join(root, '.tailleaf');
   Directory(data).createSync(recursive: true);
   final service = await VaultService.start(
     root: root,
     indexFile: p.join(data, index),
-    sync: SyncSetup(bookFile: p.join(data, book), name: name, mobile: false),
+    sync: SyncSetup(bookFile: p.join(data, book), name: name, mobile: false, address: address),
   );
   await service.refresh();
   await service.sync!.openPairing();
@@ -30,8 +31,8 @@ Future<VaultService> _open(String root, String name, String index, String book) 
 Future<void> main(List<String> args) async {
   // The names that the app gives its files, see Settings.
   final id = sha256.convert(utf8.encode(p.canonicalize(args[0]))).toString().substring(0, 12);
-  final app = await _open(args[0], 'Test app', 'index-$id.db', 'sync-$id.db');
-  final peer = await _open(args[1], 'Test peer', 'index.db', 'sync.db');
+  final app = await _open(args[0], 'Test app', 'index-$id.db', 'sync-$id.db', args.elementAtOrNull(2));
+  final peer = await _open(args[1], 'Test peer', 'index.db', 'sync.db', args.elementAtOrNull(2));
   final states = app.sync!.states.asBroadcastStream();
   await app.sync!.showCode();
   final code = (await states.firstWhere((s) => s.code != null)).code!;

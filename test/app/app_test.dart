@@ -41,6 +41,7 @@ void main() {
     WidgetTester tester, {
     Size size = const Size(1100, 700),
     Future<String?> Function(String file)? install,
+    FakeSync? sync,
   }) async {
     tester.view
       ..physicalSize = size
@@ -50,7 +51,7 @@ void main() {
       settings: settings,
       install: install ?? (_) async => fail('nothing to install'),
       openStore: (_) async =>
-          store = DirectStore(Vault(root, File(p.join(temp.path, 'index.db')))),
+          store = DirectStore(Vault(root, File(p.join(temp.path, 'index.db'))))..sync = sync,
     ));
     await tester.pumpAndSettle();
   }
@@ -158,6 +159,55 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.text('The update was not installed.'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('the icon next to the clock tells about sync and starts notes', (tester) async {
+    const channel = MethodChannel('tailleaf/device');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <(String, Object?)>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add((call.method, call.arguments));
+      return call.method == 'tray' ? true : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    Future<void> from(String method) async {
+      await messenger.handlePlatformMessage(
+          channel.name, channel.codec.encodeMethodCall(MethodCall(method)), (_) {});
+      await tester.pumpAndSettle();
+    }
+
+    List<Object?> texts() => [for (final c in calls) if (c.$1 == 'tray') c.$2];
+    final sync = FakeSync();
+    await start(tester, sync: sync);
+    expect(texts(), ['Tailleaf']);
+    sync.put(const SyncState(
+        network: true, devices: [DeviceState(id: 'a', name: 'Phone', mobile: true, connected: true, left: 0)]));
+    sync.put(const SyncState(
+        network: true, devices: [DeviceState(id: 'a', name: 'Phone', mobile: true, connected: true, left: 0)]));
+    await tester.pump();
+    expect(texts(), ['Tailleaf', 'Tailleaf: in sync'], reason: 'only when it changes');
+
+    // Closing says once that the app goes on.
+    await from('hidden');
+    await from('hidden');
+    expect(calls.where((c) => c.$1 == 'tell'), hasLength(1));
+
+    // A new note, also with a dialog open, ready to type.
+    await press(tester, LogicalKeyboardKey.comma);
+    expect(find.text('Settings'), findsOneWidget);
+    await from('newNote');
+    expect(find.text('Settings'), findsNothing);
+    tester.testTextInput.enterText('# From the icon\n\ntext');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(at('From the icon.md').existsSync(), isTrue);
+
+    settings.tray = false;
+    await tester.pump();
+    expect(texts().last, isNull);
+    expect(
+        Settings(data: Directory(p.join(temp.path, 'data')), defaultFolder: root.path).tray, isFalse);
     await close(tester);
   });
 

@@ -27,6 +27,9 @@ phones for long yet. Keep a copy of notes that matter.**
 - Change a file with another program and it shows up here, and on your other devices.
 - Deleted notes go to a `.trash` folder inside the notes folder, with Undo. **Settings, Show
   deleted notes** brings them back later. Nothing empties that folder by itself.
+- On Windows, closing the window keeps Tailleaf running as an icon next to the clock, so notes go on syncing.
+  Click the icon to open it, right-click it for a new note or to quit. **Settings, Keep running when closed**
+  switches this off.
 - Light and dark theme.
 
 | Key | Does |

@@ -17,6 +17,8 @@ class Settings extends ChangeNotifier {
       _lastNote = values['lastNote'] as String?;
       _updateFolder = values['updateFolder'] as String?;
       _showMarks = values['showMarks'] == true;
+      _tray = values['tray'] != false;
+      _trayTold = values['trayTold'] == true;
       _theme = ThemeMode.values.asNameMap()[values['theme']] ?? ThemeMode.system;
     } catch (_) {
       // First start, or a damaged file: the defaults are fine.
@@ -41,6 +43,8 @@ class Settings extends ChangeNotifier {
   String? _updateFolder;
   ThemeMode _theme = ThemeMode.system;
   bool _showMarks = false;
+  bool _tray = true;
+  bool _trayTold = false;
 
   File get _file => File(p.join(data.path, 'settings.json'));
 
@@ -58,6 +62,22 @@ class Settings extends ChangeNotifier {
     if (value == _updateFolder) return;
     _updateFolder = value;
     _save();
+  }
+
+  /// Keep running next to the clock when the window is closed.
+  bool get tray => _tray;
+  set tray(bool value) {
+    if (value == _tray) return;
+    _tray = value;
+    _save();
+  }
+
+  /// The owner knows that closing the window does not end the app.
+  bool get trayTold => _trayTold;
+  set trayTold(bool value) {
+    if (value == _trayTold) return;
+    _trayTold = value;
+    _write();
   }
 
   /// Fetched updates. Nothing else goes there.
@@ -107,6 +127,8 @@ class Settings extends ChangeNotifier {
           'updateFolder': ?_updateFolder,
           'theme': _theme.name,
           'showMarks': _showMarks,
+          'tray': _tray,
+          'trayTold': _trayTold,
         })),
       );
     } on FileSystemException {

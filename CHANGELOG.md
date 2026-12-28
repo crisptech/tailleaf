@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (2026-12-28)
+
+- Windows: Tailleaf has an icon next to the clock. Closing the window keeps the app running there, so notes go
+  on syncing. The icon says whether everything is in sync. Click it to open Tailleaf, right-click it for a new
+  note or to quit. **Settings, Keep running when closed** switches this off. In a test on one PC, a note from
+  another device was there 0.3 s after it was saved, with the window closed. Start time and memory are the
+  same as in 0.2.0.
+- Windows: if something keeps the app from ending after you quit, it ends itself after 3 seconds.
+
 ## 0.2.0 (2026-12-27)
 
 - Updates inside the app. When there is a new version, a line below the notes says so, with a button that

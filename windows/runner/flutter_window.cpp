@@ -5,6 +5,7 @@
 #include <shlobj.h>
 
 #include <optional>
+#include <thread>
 
 #include "flutter/generated_plugin_registrant.h"
 #include <flutter/standard_method_codec.h>
@@ -28,18 +29,31 @@ int DriveProtection(const std::string& root) {
   return state;
 }
 
+std::wstring Wide(const std::string& text) {
+  const int length = MultiByteToWideChar(
+      CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+  std::wstring wide(length, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                      wide.data(), length);
+  return wide;
+}
+
+bool IsSet(const wchar_t* variable) {
+  return GetEnvironmentVariableW(variable, nullptr, 0) > 0;
+}
+
+// Marks a WM_CLOSE that really ends the app. Flutter asks the app whether it may
+// close and then sends the same message again.
+constexpr WPARAM kQuit = 1;
+
 // Opens a web or mail address with the program Windows uses for it.
 bool OpenAddress(const std::string& address) {
   if (address.rfind("https://", 0) != 0 && address.rfind("http://", 0) != 0 &&
       address.rfind("mailto:", 0) != 0) {
     return false;
   }
-  const int length = MultiByteToWideChar(CP_UTF8, 0, address.c_str(), -1,
-                                         nullptr, 0);
-  std::wstring wide(length, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, address.c_str(), -1, wide.data(), length);
-  const auto result = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr,
-                                    nullptr, SW_SHOWNORMAL);
+  const auto result = ShellExecuteW(nullptr, L"open", Wide(address).c_str(),
+                                    nullptr, nullptr, SW_SHOWNORMAL);
   return reinterpret_cast<INT_PTR>(result) > 32;
 }
 
@@ -78,12 +92,36 @@ bool FlutterWindow::OnCreate() {
     }
     if (call.method_name() == "close") {
       // As if the owner closed it. Flutter's own way to exit takes 6 s here.
-      ::PostMessage(GetHandle(), WM_CLOSE, 0, 0);
+      Quit();
+      result->Success();
+      return;
+    }
+    if (call.method_name() == "show") {
+      Open();
       result->Success();
       return;
     }
     const std::string* text = std::get_if<std::string>(call.arguments());
-    if (call.method_name() == "protection" && text != nullptr) {
+    if (call.method_name() == "tray") {
+      // With no text there is no icon. Benchmarks must not leave one either.
+      const bool wanted = text != nullptr && (!IsSet(L"TAILLEAF_OFFSCREEN") ||
+                                              IsSet(L"TAILLEAF_TRAY"));
+      if (!wanted) {
+        tray_ = nullptr;
+      } else if (tray_ == nullptr) {
+        tray_ = std::make_unique<Tray>(GetHandle());
+      }
+      result->Success(
+          flutter::EncodableValue(wanted && tray_->Show(Wide(*text))));
+    } else if (call.method_name() == "tell" && text != nullptr) {
+      // The first line is the title.
+      const std::wstring all = Wide(*text);
+      const size_t end = all.find(L'\n');
+      if (tray_ != nullptr && end != std::wstring::npos) {
+        tray_->Tell(all.substr(0, end), all.substr(end + 1));
+      }
+      result->Success();
+    } else if (call.method_name() == "protection" && text != nullptr) {
       result->Success(flutter::EncodableValue(DriveProtection(*text)));
     } else if (call.method_name() == "open" && text != nullptr) {
       result->Success(flutter::EncodableValue(OpenAddress(*text)));
@@ -105,7 +143,27 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::Open() {
+  HWND window = GetHandle();
+  ::ShowWindow(window, ::IsIconic(window) ? SW_RESTORE : SW_SHOW);
+  ::SetForegroundWindow(window);
+}
+
+void FlutterWindow::Quit() {
+  ::PostMessage(GetHandle(), WM_CLOSE, kQuit, 0);
+}
+
 void FlutterWindow::OnDestroy() {
+  // The notes are saved and closed before the window goes. If something in
+  // Windows or Flutter then keeps the process, it would still hold them, next to
+  // a new start or an update.
+  if (flutter_controller_) {
+    std::thread([] {
+      ::Sleep(3000);
+      ::TerminateProcess(::GetCurrentProcess(), EXIT_SUCCESS);
+    }).detach();
+  }
+  tray_ = nullptr;
   channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -118,6 +176,40 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (tray_ != nullptr) {
+    switch (tray_->Handle(message, wparam, lparam)) {
+      case Tray::Wish::kOpen:
+        Open();
+        return 0;
+      case Tray::Wish::kNewNote:
+        Open();
+        channel_->InvokeMethod("newNote", nullptr);
+        return 0;
+      case Tray::Wish::kQuit:
+        Quit();
+        return 0;
+      case Tray::Wish::kNone:
+        break;
+    }
+    if (message == WM_CLOSE && wparam != kQuit && !ending_ &&
+        tray_->visible()) {
+      ::ShowWindow(hwnd, SW_HIDE);
+      channel_->InvokeMethod("hidden", nullptr);
+      return 0;
+    }
+  }
+  if (message == kOpenMessage) {
+    Open();
+    return 0;
+  }
+  if (message == WM_ENDSESSION && wparam != FALSE) {
+    ending_ = true;
+    // An installer needs the files of the app and has no other way to say so.
+    if ((lparam & ENDSESSION_CLOSEAPP) != 0) {
+      Quit();
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

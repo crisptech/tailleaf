@@ -98,6 +98,31 @@ class SettingsDialog extends StatelessWidget {
                     child: const Text('Choose folder'),
                   ),
                 ],
+                if (Platform.isWindows) ...[
+                  const SizedBox(height: 24),
+                  MergeSemantics(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Keep running when closed', style: Type.strong),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Notes go on syncing. Tailleaf is then the leaf next to the clock, '
+                                'where you can also quit it.',
+                                style: Type.small.copyWith(color: p.quiet),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Switch(value: settings.tray, onChanged: (on) => settings.tray = on),
+                      ],
+                    ),
+                  ),
+                ],
                 if (sync case final sync?) ...[
                   const SizedBox(height: 24),
                   const Text('Updates', style: Type.strong),

@@ -108,6 +108,35 @@ Uri? webAddress(String address) {
   };
 }
 
+/// Puts the icon of the app next to the clock, with [text] on it, or takes it away.
+/// While it is there, closing the window only hides it. False if there is none.
+Future<bool> tray(String? text) async {
+  if (!Platform.isWindows) return false;
+  try {
+    return await _channel.invokeMethod<bool>('tray', text) ?? false;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
+  }
+}
+
+/// Says something once, next to the icon.
+void tell(String title, String text) =>
+    _channel.invokeMethod<void>('tell', '$title\n$text').catchError((_) {});
+
+/// Brings a hidden window back.
+Future<void> showWindow() async {
+  if (Platform.isWindows) await _channel.invokeMethod<void>('show').catchError((_) {});
+}
+
+/// What the owner does with the window and its icon.
+void listen({required void Function() onNewNote, required void Function() onHidden}) =>
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'newNote') onNewNote();
+      if (call.method == 'hidden') onHidden();
+    });
+
 bool? _dark;
 
 /// Gives the frame of the window the same theme as the app.

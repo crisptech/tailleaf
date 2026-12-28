@@ -21,10 +21,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     if (::GetLastError() == ERROR_ALREADY_EXISTS) {
       HWND other = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Tailleaf");
       if (other != nullptr) {
-        if (::IsIconic(other)) {
-          ::ShowWindow(other, SW_RESTORE);
-        }
-        ::SetForegroundWindow(other);
+        // It may be hidden in the tray, so it has to show itself.
+        DWORD process = 0;
+        ::GetWindowThreadProcessId(other, &process);
+        ::AllowSetForegroundWindow(process);
+        ::PostMessage(other, FlutterWindow::kOpenMessage, 0, 0);
         return EXIT_SUCCESS;
       }
     }

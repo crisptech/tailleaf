@@ -14,7 +14,14 @@ import 'update_bar.dart';
 
 /// The list beside the editor, or one at a time on a narrow screen.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.model, required this.onSettings, this.onSync, this.onUpdate});
+  const HomeScreen({
+    super.key,
+    required this.model,
+    required this.onSettings,
+    this.onSync,
+    this.onUpdate,
+    this.newNote,
+  });
 
   final NotesModel model;
   final VoidCallback onSettings;
@@ -22,6 +29,9 @@ class HomeScreen extends StatefulWidget {
   /// Null if there is nothing to sync with.
   final VoidCallback? onSync;
   final InstallUpdate? onUpdate;
+
+  /// Tells when the owner wants a new note from outside the window.
+  final Listenable? newNote;
 
   static const twoPanes = 720.0;
 
@@ -41,10 +51,12 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _messages = _model.messages.stream.listen(_show);
+    widget.newNote?.addListener(_new);
   }
 
   @override
   void dispose() {
+    widget.newNote?.removeListener(_new);
     _messages.cancel();
     _search.dispose();
     _searchFocus.dispose();

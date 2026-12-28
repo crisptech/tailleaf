@@ -19,6 +19,7 @@ import 'settings.dart';
 import 'settings_dialog.dart';
 import 'sync_dialog.dart';
 import 'trash_dialog.dart';
+import 'tray.dart';
 
 typedef OpenStore = Future<NoteStore> Function(Settings settings);
 
@@ -65,6 +66,8 @@ class TailleafApp extends StatefulWidget {
 class _TailleafAppState extends State<TailleafApp> {
   final _navigator = GlobalKey<NavigatorState>();
   late final AppLifecycleListener _lifecycle;
+  late final _tray = Tray(_settings);
+  final _newNotes = ValueNotifier(0);
   NotesModel? _model;
   String? _problem;
   bool _inFront = true;
@@ -95,7 +98,14 @@ class _TailleafAppState extends State<TailleafApp> {
         if (!_inFront) await _model?.sync?.sleep();
       },
     );
+    device.listen(onNewNote: _newNote, onHidden: _tray.closed);
     _start();
+  }
+
+  /// From the icon next to the clock, whatever is open in the window.
+  void _newNote() {
+    _navigator.currentState?.popUntil((route) => route.isFirst);
+    _newNotes.value++;
   }
 
   void _resume() {
@@ -120,6 +130,8 @@ class _TailleafAppState extends State<TailleafApp> {
   void dispose() {
     _lifecycle.dispose();
     _noAnswer?.cancel();
+    _tray.dispose();
+    _newNotes.dispose();
     _model?.dispose();
     super.dispose();
   }
@@ -150,6 +162,7 @@ class _TailleafAppState extends State<TailleafApp> {
         _problem = null;
       });
       await model.start(lastOpen: _settings.lastNote);
+      if (mounted) _tray.follow(model.sync);
     } on VaultException catch (e) {
       if (mounted) setState(() => _problem = e.message);
       widget.onReady?.call();
@@ -169,6 +182,8 @@ class _TailleafAppState extends State<TailleafApp> {
   Future<AppExitResponse> _exit() async {
     final model = _model;
     if (model == null || await model.closeNote()) return AppExitResponse.exit;
+    // The question is of no use in a hidden window.
+    await device.showWindow();
     final leave = await showDialog<bool>(
       context: _navigator.currentContext!,
       builder: (context) => AlertDialog(
@@ -264,6 +279,7 @@ class _TailleafAppState extends State<TailleafApp> {
                 onSettings: _openSettings,
                 onSync: model.sync == null ? null : _openSync,
                 onUpdate: _update,
+                newNote: _newNotes,
               ),
             (_, final problem?) => _Problem(
                 message: problem,
