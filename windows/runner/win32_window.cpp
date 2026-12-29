@@ -217,6 +217,7 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
+  shown_ = true;
   return ShowWindow(window_handle_,
                     IsOffscreen() ? SW_SHOWNOACTIVATE
                     : maximized_  ? SW_SHOWMAXIMIZED
@@ -250,7 +251,10 @@ Win32Window::MessageHandler(HWND hwnd,
                             LPARAM const lparam) noexcept {
   switch (message) {
     case WM_DESTROY:
-      SavePlace(hwnd);
+      // Windows does not know yet where one that was never shown belongs.
+      if (shown_) {
+        SavePlace(hwnd);
+      }
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {

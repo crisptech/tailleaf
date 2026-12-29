@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:ffi' show Abi;
-import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +12,7 @@ import '../vault/key_file.dart';
 import '../vault/note_store.dart';
 import '../vault/vault.dart';
 import '../vault/vault_service.dart';
+import 'auto_update.dart';
 import 'device.dart' as device;
 import 'encryption.dart';
 import 'home_screen.dart';
@@ -42,9 +42,14 @@ Future<NoteStore> _openFolder(Settings settings, String? secret) async => VaultS
           platform: '${Abi.current()}',
           build: appBuild,
           folder: settings.updateFolder,
+          web: settings.autoUpdate ? device.updateWeb : null,
+          clear: !_wasOpen,
         ),
       ),
-    );
+    ).whenComplete(() => _wasOpen = true);
+
+/// The notes were open before since the app started.
+bool _wasOpen = false;
 
 class TailleafApp extends StatefulWidget {
   const TailleafApp({
@@ -61,7 +66,7 @@ class TailleafApp extends StatefulWidget {
   final Encryption encryption;
 
   /// Replaces the app with the one in this file, or says why not.
-  final Future<String?> Function(String file) install;
+  final Future<String?> Function(String file, device.AfterInstall after) install;
 
   /// Called when there is something to see. May be called again.
   final VoidCallback? onReady;
@@ -74,6 +79,7 @@ class _TailleafAppState extends State<TailleafApp> {
   final _navigator = GlobalKey<NavigatorState>();
   late final AppLifecycleListener _lifecycle;
   late final _tray = Tray(_settings);
+  late final _auto = AutoUpdate(_settings, onQuiet: _updateQuietly);
   final _newNotes = ValueNotifier(0);
   NotesModel? _model;
   String? _problem;
@@ -106,13 +112,15 @@ class _TailleafAppState extends State<TailleafApp> {
   Completer<String?>? _installing;
   Timer? _noAnswer;
 
+  /// An installer runs already, so quitting must not start another one.
+  bool _replaced = false;
+
   Settings get _settings => widget.settings;
 
   @override
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(
-      onExitRequested: _exit,
       onInactive: () {
         _noAnswer?.cancel();
         _model?.save();
@@ -129,7 +137,17 @@ class _TailleafAppState extends State<TailleafApp> {
         if (!_inFront) await _model?.sync?.sleep();
       },
     );
-    device.listen(onNewNote: _newNote, onHidden: _tray.closed, onLock: _lock);
+    device.listen(
+      onQuit: _quit,
+      onNewNote: _newNote,
+      onHidden: () {
+        _tray.closed();
+        _auto.hidden();
+      },
+      onShown: _auto.shown,
+      onReplaced: () => _replaced = true,
+      onLock: _lock,
+    );
     _start();
   }
 
@@ -168,6 +186,7 @@ class _TailleafAppState extends State<TailleafApp> {
     _noAnswer?.cancel();
     _away?.cancel();
     _tray.dispose();
+    _auto.dispose();
     _newNotes.dispose();
     _model?.dispose();
     super.dispose();
@@ -213,7 +232,9 @@ class _TailleafAppState extends State<TailleafApp> {
       await model.start(lastOpen: last);
       if (_wantsNote) await model.startNote();
       _wantsNote = false;
-      if (mounted) _tray.follow(model.sync);
+      if (!mounted) return;
+      _tray.follow(model.sync);
+      _auto.follow(model.sync);
     } on VaultLocked {
       if (mounted) _showLock();
     } on WrongSecret {
@@ -231,6 +252,7 @@ class _TailleafAppState extends State<TailleafApp> {
     });
     device.setLockable(false);
     _tray.follow(null, locked: true);
+    _auto.follow(null);
     widget.onReady?.call();
   }
 
@@ -315,9 +337,13 @@ class _TailleafAppState extends State<TailleafApp> {
     await _start();
   }
 
-  Future<AppExitResponse> _exit() async {
+  /// Whether the app may end now.
+  Future<bool> _quit() async {
     final model = _model;
-    if (model == null || await model.closeNote()) return AppExitResponse.exit;
+    if (model == null || await model.closeNote()) {
+      await _updateAtExit();
+      return true;
+    }
     // The question is of no use in a hidden window.
     await device.showWindow();
     final leave = await showDialog<bool>(
@@ -338,12 +364,31 @@ class _TailleafAppState extends State<TailleafApp> {
         ],
       ),
     );
-    return leave ?? false ? AppExitResponse.exit : AppExitResponse.cancel;
+    return leave ?? false;
   }
 
   /// Gets the new version and lets it replace this one.
   Future<String?> _update() =>
       _updating ??= _replaceApp().whenComplete(() => _updating = null);
+
+  /// Nobody uses the app now, so the new version can take its place.
+  Future<void> _updateQuietly() async {
+    final file = _auto.ready;
+    // Notes that are unlocked would be locked afterwards, and then not sync.
+    if (file == null || _updating != null || _covered || _asking) return;
+    if (_model?.isSealed ?? false) return;
+    _auto.tried();
+    await (_updating ??= _install(file, device.AfterInstall.hide)
+        .whenComplete(() => _updating = null));
+  }
+
+  Future<void> _updateAtExit() async {
+    final file = _auto.ready;
+    if (file == null || _updating != null || _replaced) return;
+    _replaced = true;
+    _auto.tried();
+    await widget.install(file, device.AfterInstall.stayClosed);
+  }
 
   void _installed(String? problem) {
     _noAnswer?.cancel();
@@ -352,20 +397,24 @@ class _TailleafAppState extends State<TailleafApp> {
   }
 
   Future<String?> _replaceApp() async {
-    final model = _model!;
     try {
-      final file = await model.sync!.fetchUpdate();
-      // On a phone the note stays open, in case the owner says no.
-      final saved = device.isMobile ? await model.save() : await model.closeNote();
-      if (!saved) return 'Your last changes are not saved, so nothing was installed.';
-      final installing = _installing = Completer<String?>();
-      unawaited(widget.install(file).then((problem) {
-        if (_installing == installing) _installed(problem);
-      }));
-      return await installing.future;
+      return await _install(await _model!.sync!.fetchUpdate(), device.AfterInstall.show);
     } on VaultException catch (e) {
       return e.message;
     }
+  }
+
+  Future<String?> _install(String file, device.AfterInstall after) async {
+    final model = _model;
+    // On a phone the note stays open, in case the owner says no.
+    final saved =
+        model == null || await (device.isMobile ? model.save() : model.closeNote());
+    if (!saved) return 'Your last changes are not saved, so nothing was installed.';
+    final installing = _installing = Completer<String?>();
+    unawaited(widget.install(file, after).then((problem) {
+      if (_installing == installing) _installed(problem);
+    }));
+    return installing.future;
   }
 
   void _openSync() => showDialog<void>(

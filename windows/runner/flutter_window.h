@@ -31,8 +31,14 @@ class FlutterWindow : public Win32Window {
   // Shows the window again, from the tray or the taskbar.
   void Open();
 
+  // The icon is there, so a window that started hidden may stay so.
+  void StayHidden();
+
   // Ends the app, also if closing the window only hides it.
   void Quit();
+
+  // Lets the app save first. The window closes when it says so.
+  void AskToClose();
 
   // The project to run.
   flutter::DartProject project_;
@@ -48,6 +54,13 @@ class FlutterWindow : public Win32Window {
 
   // The notes are encrypted and open.
   bool lockable_ = false;
+
+  // An update opened the app while nobody used it.
+  bool start_hidden_ = false;
+
+  // The app was asked whether it may close, and said yes.
+  bool asking_ = false;
+  bool may_close_ = false;
 
   // Windows or an installer ends the app.
   bool ending_ = false;

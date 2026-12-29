@@ -52,6 +52,8 @@ class FakeSync implements SyncControl {
   @override
   Future<void> setUpdateFolder(String? folder) async => calls.add('folder $folder');
   @override
+  Future<void> setUpdateWeb(String? web) async => calls.add('web $web');
+  @override
   Future<void> wake() async => calls.add('wake');
   @override
   Future<void> sleep() async => calls.add('sleep');

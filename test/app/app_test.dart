@@ -42,7 +42,7 @@ void main() {
   Future<void> start(
     WidgetTester tester, {
     Size size = const Size(1100, 700),
-    Future<String?> Function(String file)? install,
+    Future<String?> Function(String file, device.AfterInstall after)? install,
     FakeSync? sync,
   }) async {
     tester.view
@@ -51,7 +51,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(TailleafApp(
       settings: settings,
-      install: install ?? (_) async => fail('nothing to install'),
+      install: install ?? (_, _) async => fail('nothing to install'),
       openStore: (_, _) async =>
           store = DirectStore(Vault(root, File(p.join(temp.path, 'index.db'))))..sync = sync,
     ));
@@ -145,7 +145,7 @@ void main() {
 
   testWidgets('an installation that never answers can be tried again', (tester) async {
     final tries = <Completer<String?>>[];
-    await start(tester, size: const Size(400, 800), install: (_) {
+    await start(tester, size: const Size(400, 800), install: (_, _) {
       tries.add(Completer());
       return tries.last.future;
     });
@@ -183,6 +183,140 @@ void main() {
     await tester.pump();
     expect(find.text('The update was not installed.'), findsOneWidget);
     await close(tester);
+  });
+
+  group('a new version', () {
+    late List<(String, device.AfterInstall)> installed;
+    late FakeSync sync;
+    const channel = MethodChannel('tailleaf/device');
+    Future<void> from(WidgetTester tester, String method) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          channel.name, channel.codec.encodeMethodCall(MethodCall(method)), (_) {});
+      await tester.pump();
+    }
+
+    Future<void> begin(WidgetTester tester) async {
+      installed = [];
+      sync = FakeSync();
+      await start(tester, sync: sync, install: (file, after) async {
+        installed.add((file, after));
+        return null;
+      });
+    }
+
+    const newer = SyncState(update: UpdateState(version: '0.9.0'));
+    Future<bool> quit(WidgetTester tester) async {
+      Object? answer;
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(const MethodCall('quit')),
+          (data) => answer = channel.codec.decodeEnvelope(data!));
+      await tester.pumpAndSettle();
+      return answer! as bool;
+    }
+
+    testWidgets('is installed a while after the window was closed, and only once', (tester) async {
+      await begin(tester);
+      sync.put(newer);
+      await tester.pump(const Duration(minutes: 5));
+      expect(sync.calls, ['fetch']);
+      expect(installed, isEmpty, reason: 'the window is open');
+      await from(tester, 'hidden');
+      await tester.pump(const Duration(seconds: 29));
+      await from(tester, 'shown');
+      await tester.pump(const Duration(minutes: 5));
+      expect(installed, isEmpty, reason: 'it was opened again');
+      await from(tester, 'hidden');
+      await tester.pump(const Duration(seconds: 31));
+      expect(installed, [('new.exe', device.AfterInstall.hide)]);
+      expect(settings.triedUpdate, '0.9.0');
+      await close(tester);
+
+      // It did not work, and the old version starts again.
+      settings = Settings(data: settings.data, defaultFolder: root.path);
+      await begin(tester);
+      await from(tester, 'hidden');
+      sync.put(newer);
+      await tester.pump(const Duration(hours: 1));
+      expect([...sync.calls, ...installed], isEmpty);
+      expect(find.text('Version 0.9.0 is ready'), findsOneWidget, reason: 'by hand it still goes');
+      sync.put(const SyncState(update: UpdateState(version: '0.9.1')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 31));
+      expect(installed, hasLength(1), reason: 'the next version is tried');
+      await close(tester);
+    });
+
+    testWidgets('is installed when the app quits, with the note saved', (tester) async {
+      await begin(tester);
+      sync.put(newer);
+      await tester.pumpAndSettle();
+      await press(tester, LogicalKeyboardKey.keyN);
+      tester.testTextInput.enterText('# Last words');
+      await tester.pump();
+      expect(await quit(tester), isTrue);
+      expect(installed, [('new.exe', device.AfterInstall.stayClosed)]);
+      expect(at('Last words.md').existsSync(), isTrue);
+      await quit(tester);
+      expect(installed, hasLength(1));
+      await close(tester);
+    });
+
+    testWidgets('is left alone while another installer replaces the app', (tester) async {
+      await begin(tester);
+      sync.put(newer);
+      await tester.pumpAndSettle();
+      await from(tester, 'replaced');
+      await quit(tester);
+      expect(installed, isEmpty);
+      await close(tester);
+    });
+
+    testWidgets('waits for the button if the owner wants that', (tester) async {
+      settings.autoUpdate = false;
+      await begin(tester);
+      sync.put(newer);
+      await from(tester, 'hidden');
+      await tester.pump(const Duration(hours: 1));
+      await quit(tester);
+      expect([...sync.calls, ...installed], isEmpty);
+      await close(tester);
+    });
+
+    testWidgets('that could not be fetched is tried again later', (tester) async {
+      await begin(tester);
+      sync.refuse = 'No connection.';
+      sync.put(newer);
+      await tester.pump(const Duration(minutes: 9));
+      sync.put(newer);
+      await tester.pump();
+      expect(sync.calls, ['fetch']);
+      sync.refuse = null;
+      await from(tester, 'hidden');
+      await tester.pump(const Duration(minutes: 2));
+      await tester.pump(const Duration(seconds: 31));
+      expect(sync.calls, ['fetch', 'fetch']);
+      expect(installed, hasLength(1));
+      await close(tester);
+    });
+
+    testWidgets('has a switch in the settings', (tester) async {
+      await begin(tester);
+      await press(tester, LogicalKeyboardKey.comma);
+      final row = find.text('Update by itself');
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      expect(find.text('Choose folder for updates'), findsNothing);
+      await tester.tap(find
+          .descendant(
+              of: find.ancestor(of: row, matching: find.byType(MergeSemantics)),
+              matching: find.byType(Switch))
+          .first);
+      await tester.pumpAndSettle();
+      expect(sync.calls, ['web null']);
+      expect(Settings(data: settings.data, defaultFolder: root.path).autoUpdate, isFalse);
+      await close(tester);
+    });
   });
 
   testWidgets('the icon next to the clock tells about sync and starts notes', (tester) async {

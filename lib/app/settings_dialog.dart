@@ -41,9 +41,14 @@ class SettingsDialog extends StatelessWidget {
 
   bool get _sealed => model?.isSealed ?? false;
 
-  void _look(String? folder) {
-    settings.updateFolder = folder;
-    sync?.setUpdateFolder(folder);
+  void _useNoFolder() {
+    settings.updateFolder = null;
+    sync?.setUpdateFolder(null);
+  }
+
+  void _updateItself(bool on) {
+    settings.autoUpdate = on;
+    sync?.setUpdateWeb(on ? device.updateWeb : null);
   }
 
   @override
@@ -145,36 +150,46 @@ class SettingsDialog extends StatelessWidget {
                 ],
                 if (sync case final sync?) ...[
                   const SizedBox(height: 24),
-                  const Text('Updates', style: Type.strong),
-                  const SizedBox(height: 4),
+                  MergeSemantics(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Update by itself', style: Type.strong),
+                              const SizedBox(height: 4),
+                              Text(
+                                device.isMobile
+                                    ? 'Asks GitHub for new versions while Tailleaf is open. '
+                                        'You confirm each one.'
+                                    : 'Asks GitHub for new versions every hour, and installs them '
+                                        'when you close the window or quit.',
+                                style: Type.small.copyWith(color: p.quiet),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Switch(value: settings.autoUpdate, onChanged: _updateItself),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   UpdateBar(
                     sync: sync,
                     onUpdate: onUpdate,
                     none: Text('You have version $appVersion. No newer one was found.',
-                        style: Type.body.copyWith(color: p.quiet)),
+                        style: Type.small.copyWith(color: p.quiet)),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    settings.updateFolder == null
-                        ? 'New versions come from a paired computer.'
-                        : 'New versions come from this folder, and paired devices get them from here:\n'
-                            '${settings.updateFolder}',
-                    style: Type.small.copyWith(color: p.quiet),
-                  ),
-                  if (Platform.isWindows) ...[
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton(
-                          onPressed: () => chooseFolder(settings.updateFolder ?? settings.folder, _look),
-                          child: const Text('Choose folder for updates'),
-                        ),
-                        if (settings.updateFolder != null)
-                          TextButton(onPressed: () => _look(null), child: const Text('Use no folder')),
-                      ],
+                  // Chosen in an earlier version.
+                  if (settings.updateFolder case final folder?) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'New versions also come from this folder, and paired devices get them from here:\n$folder',
+                      style: Type.small.copyWith(color: p.quiet),
                     ),
+                    TextButton(onPressed: _useNoFolder, child: const Text('Use no folder')),
                   ],
                 ],
                 const SizedBox(height: 24),

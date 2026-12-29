@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -19,6 +20,8 @@ class UpdateSetup {
     required this.platform,
     required this.build,
     this.folder,
+    this.web,
+    this.clear = true,
     this.key = updateKey,
   });
 
@@ -29,21 +32,33 @@ class UpdateSetup {
 
   /// Where new versions appear on this computer, if anywhere.
   final String? folder;
+
+  /// Where releases are published: [releases], or null to ask no server.
+  final String? web;
+
+  /// Removes what is left of the last update. Not if one may wait to be installed.
+  final bool clear;
   final String key;
+
+  static const releases = 'https://github.com/crisptech/tailleaf/releases/';
 }
 
-/// Finds new versions in a folder of this computer or on a paired device, fetches
-/// them, and passes on those from the folder. It asks no server.
+/// Finds new versions where they are published, in a folder of this computer or on a
+/// paired device, fetches them, and passes on those from the folder.
 ///
-/// Everything is checked against the signature here, so neither the folder nor
-/// the other device has to be trusted.
+/// Everything is checked against the signature here, so neither the server, nor the
+/// folder, nor the other device has to be trusted.
 class Updater {
-  Updater(this.setup, {required this.onChange}) : _folder = setup.folder {
-    _clear();
+  Updater(this.setup, {required this.onChange}) : _folder = setup.folder, _web = setup.web {
+    if (setup.clear) _clear();
   }
 
   static const partLength = 256 << 10;
   static const _patience = Duration(seconds: 20);
+  static const _tries = 10;
+  static const _pause = Duration(milliseconds: 500);
+  static const _askEvery = Duration(hours: 1);
+  static const _askAgain = Duration(minutes: 10);
 
   final UpdateSetup setup;
   final void Function() onChange;
@@ -53,6 +68,14 @@ class Updater {
   /// What the folder has, and when its file was written.
   UpdateOffer? _own;
   DateTime? _read;
+
+  String? _web;
+
+  /// What the server has.
+  UpdateOffer? _published;
+
+  /// Not at once: the notes come first at the start.
+  DateTime _nextAsk = DateTime.now().add(const Duration(seconds: 3));
 
   /// What paired devices have. The key sends to them.
   final _others = <void Function(Message), UpdateOffer>{};
@@ -68,11 +91,16 @@ class Updater {
       offer != null && offer.build > setup.build && offer.files.containsKey(setup.platform);
 
   /// The newest, and where it is. The folder first, because that is quicker.
-  ({UpdateOffer offer, void Function(Message)? from})? get _best {
-    ({UpdateOffer offer, void Function(Message)? from})? best;
-    if (_fits(_own)) best = (offer: _own!, from: null);
+  ({UpdateOffer offer, String? web, void Function(Message)? from})? get _best {
+    ({UpdateOffer offer, String? web, void Function(Message)? from})? best;
+    if (_fits(_own)) best = (offer: _own!, web: null, from: null);
+    if (_fits(_published) && _published!.build > (best?.offer.build ?? 0)) {
+      best = (offer: _published!, web: _web, from: null);
+    }
     for (final MapEntry(key: from, value: offer) in _others.entries) {
-      if (_fits(offer) && offer.build > (best?.offer.build ?? 0)) best = (offer: offer, from: from);
+      if (_fits(offer) && offer.build > (best?.offer.build ?? 0)) {
+        best = (offer: offer, web: null, from: from);
+      }
     }
     return best;
   }
@@ -119,6 +147,87 @@ class Updater {
     _peers.forEach(_offer);
     onChange();
   }
+
+  // ------------------------------------------------------------------ server
+
+  set web(String? value) {
+    if (value == _web) return;
+    _web = value;
+    _nextAsk = DateTime.now();
+    if (_published != null) {
+      _published = null;
+      onChange();
+    }
+  }
+
+  /// Asks whether there is a new release, if it is time to. Call it often.
+  Future<void> ask() async {
+    final web = _web;
+    if (web == null || DateTime.now().isBefore(_nextAsk)) return;
+    _nextAsk = DateTime.now().add(_askEvery);
+    try {
+      final found = UpdateOffer.read(
+        await _online((client) async {
+          final bytes = <int>[];
+          final answer = await _get(client, '${web}latest/download/${UpdateOffer.fileName}');
+          await for (final part in answer.timeout(_patience)) {
+            bytes.addAll(part);
+            if (bytes.length > 1 << 16) throw const HttpException('Too long');
+          }
+          return utf8.decode(bytes);
+        }),
+        key: setup.key,
+      );
+      if (web != _web || found?.text == _published?.text) return;
+      _published = found;
+      _problem = null;
+      onChange();
+    } on Exception {
+      // No connection, for example. What was found before still holds.
+      if (web == _web) _nextAsk = DateTime.now().add(_askAgain);
+    }
+  }
+
+  static Future<T> _online<T>(Future<T> Function(HttpClient client) run) async {
+    final client = HttpClient()
+      ..connectionTimeout = _patience
+      ..userAgent = 'Tailleaf';
+    try {
+      return await run(client);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<HttpClientResponse> _get(HttpClient client, String address, {int at = 0}) async {
+    final request = await client.getUrl(Uri.parse(address)).timeout(_patience);
+    if (at > 0) request.headers.set(HttpHeaders.rangeHeader, 'bytes=$at-');
+    final answer = await request.close().timeout(_patience);
+    if (answer.statusCode != HttpStatus.ok && answer.statusCode != HttpStatus.partialContent) {
+      throw HttpException('Answer ${answer.statusCode}');
+    }
+    return answer;
+  }
+
+  /// Appends to [part], which has [at] bytes already.
+  Future<void> _download(String address, UpdateFile file, RandomAccessFile part, int at) =>
+      _online((client) async {
+        final answer = await _get(client, address, at: at);
+        var done = at;
+        if (answer.statusCode != HttpStatus.partialContent && at > 0) {
+          await part.truncate(0);
+          await part.setPosition(done = 0);
+        }
+        await for (final bytes in answer.timeout(_patience)) {
+          done += bytes.length;
+          if (done > file.size) {
+            throw const VaultException('The file of the new version is damaged.');
+          }
+          await part.writeFrom(bytes);
+          _show(done / file.size);
+        }
+        if (done < file.size) throw const HttpException('Too short');
+      });
 
   // ------------------------------------------------------------ other devices
 
@@ -229,12 +338,35 @@ class Updater {
         await part.delete();
         at = 0;
       }
+      final goesOn = at > 0;
       final from = best.from;
       final folder = _folder;
-      if (from == null && folder == null) throw const VaultException('There is no new version.');
-      final source = from == null ? await File(p.join(folder!, file.name)).open() : null;
+      final web = best.web;
+      if (from == null && web == null && folder == null) throw const VaultException('There is no new version.');
+      final source = from == null && web == null
+          ? await File(p.join(folder!, file.name)).open()
+          : null;
       final out = await part.open(mode: FileMode.append);
       try {
+        if (web != null && at < file.size) {
+          // Not from the latest release: that may be another one by now.
+          final address = '${web}download/v${best.offer.version}/${file.name}';
+          for (var tries = 1;; tries++) {
+            try {
+              await _download(address, file, out, at);
+              break;
+            } on VaultException {
+              rethrow;
+            } on Exception {
+              // On the way a phone changes networks. It goes on while more arrives.
+              final now = await out.length();
+              if (tries == _tries || now <= at) rethrow;
+              at = now;
+              await Future<void>.delayed(_pause);
+            }
+          }
+          at = file.size;
+        }
         await source?.setPosition(at);
         while (at < file.size) {
           final wanted = min(partLength, file.size - at);
@@ -254,6 +386,8 @@ class Updater {
       }
       if (!await _isRight(part, file)) {
         await part.delete();
+        // What was here from before may be the reason.
+        if (goesOn) return await _fetch();
         throw const VaultException('The file of the new version is damaged.');
       }
       if (await ready.exists()) await ready.delete();
@@ -263,6 +397,10 @@ class Updater {
       rethrow;
     } on FileSystemException catch (e) {
       _problem = 'The new version could not be fetched: ${e.osError?.message ?? e.message}';
+      throw VaultException(_problem!);
+    } on Exception {
+      // The parts that came are kept.
+      _problem = 'The new version could not be fetched. Is there an internet connection?';
       throw VaultException(_problem!);
     }
   }

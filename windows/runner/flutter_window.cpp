@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "flutter/generated_plugin_registrant.h"
+#include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 
 namespace {
@@ -42,9 +43,11 @@ bool IsSet(const wchar_t* variable) {
   return GetEnvironmentVariableW(variable, nullptr, 0) > 0;
 }
 
-// Marks a WM_CLOSE that really ends the app. Flutter asks the app whether it may
-// close and then sends the same message again.
+// Marks a WM_CLOSE that really ends the app.
 constexpr WPARAM kQuit = 1;
+
+// The timer of a window that starts hidden.
+constexpr UINT_PTR kNoIcon = 1;
 
 // Opens a web or mail address with the program Windows uses for it.
 bool OpenAddress(const std::string& address) {
@@ -120,8 +123,11 @@ bool FlutterWindow::OnCreate() {
         tray_ = std::make_unique<Tray>(GetHandle());
         tray_->set_lockable(lockable_);
       }
-      result->Success(
-          flutter::EncodableValue(wanted && tray_->Show(Wide(*text))));
+      const bool there = wanted && tray_->Show(Wide(*text));
+      result->Success(flutter::EncodableValue(there));
+      if (start_hidden_) {
+        there ? StayHidden() : Open();
+      }
     } else if (call.method_name() == "tell" && text != nullptr) {
       // The first line is the title.
       const std::wstring all = Wide(*text);
@@ -140,9 +146,18 @@ bool FlutterWindow::OnCreate() {
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+  // The icon may be there before the first frame, or after it.
+  const bool hidden = wcsstr(::GetCommandLineW(), L" --hidden") != nullptr;
+  start_hidden_ = hidden;
+  flutter_controller_->engine()->SetNextFrameCallback([this, hidden]() {
+    if (!hidden) {
+      this->Show();
+    }
   });
+  // It waits for the icon. A window without one must not stay hidden.
+  if (start_hidden_) {
+    ::SetTimer(GetHandle(), kNoIcon, 10000, nullptr);
+  }
 
   // Flutter can complete the first frame before the "show window" callback is
   // registered. The following call ensures a frame is pending to ensure the
@@ -152,14 +167,53 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::StayHidden() {
+  start_hidden_ = false;
+  ::KillTimer(GetHandle(), kNoIcon);
+  channel_->InvokeMethod("hidden", nullptr);
+}
+
 void FlutterWindow::Open() {
   HWND window = GetHandle();
+  if (start_hidden_) {
+    // The first time, it takes the place it had.
+    start_hidden_ = false;
+    ::KillTimer(window, kNoIcon);
+    Show();
+  }
+  channel_->InvokeMethod("shown", nullptr);
   ::ShowWindow(window, ::IsIconic(window) ? SW_RESTORE : SW_SHOW);
   ::SetForegroundWindow(window);
 }
 
 void FlutterWindow::Quit() {
   ::PostMessage(GetHandle(), WM_CLOSE, kQuit, 0);
+}
+
+void FlutterWindow::AskToClose() {
+  if (asking_) {
+    return;
+  }
+  asking_ = true;
+  // Flutter has a question for this too, but does not ask it if the process has
+  // any other window, and Windows makes hidden ones for the keyboard.
+  const auto close = [this] {
+    may_close_ = true;
+    Quit();
+  };
+  channel_->InvokeMethod(
+      "quit", nullptr,
+      std::make_unique<flutter::MethodResultFunctions<>>(
+          [this, close](const flutter::EncodableValue* answer) {
+            asking_ = false;
+            const bool* yes = std::get_if<bool>(answer);
+            if (yes == nullptr || *yes) {
+              close();
+            }
+          },
+          [close](const auto&, const auto&, const auto*) { close(); },
+          // The app is not that far yet, so there is nothing to save.
+          close));
 }
 
 void FlutterWindow::OnDestroy() {
@@ -210,7 +264,19 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       return 0;
     }
   }
+  if (message == WM_CLOSE && channel_ != nullptr) {
+    if (may_close_) {
+      ::DestroyWindow(hwnd);
+    } else {
+      AskToClose();
+    }
+    return 0;
+  }
   if (message == kOpenMessage) {
+    Open();
+    return 0;
+  }
+  if (message == WM_TIMER && wparam == kNoIcon) {
     Open();
     return 0;
   }
@@ -223,6 +289,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     ending_ = true;
     // An installer needs the files of the app and has no other way to say so.
     if ((lparam & ENDSESSION_CLOSEAPP) != 0) {
+      if (channel_ != nullptr) {
+        channel_->InvokeMethod("replaced", nullptr);
+      }
       Quit();
     }
   }

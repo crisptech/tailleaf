@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../update/updater.dart' show UpdateSetup;
+
 const _channel = MethodChannel('tailleaf/device');
 
 /// Tests may change it.
@@ -32,9 +34,21 @@ List<String> get _test => switch (Platform.environment['TAILLEAF_NET'] ?? _testN
 String? get testAddress => _test.firstOrNull;
 String? get testShownAddress => _test.length < 2 ? null : _test[1];
 
+/// Where to ask for new versions. Test runs ask nobody unless they are told to.
+const _testUpdates = String.fromEnvironment('TAILLEAF_UPDATE_URL');
+String? get updateWeb {
+  final given = Platform.environment['TAILLEAF_UPDATE_URL'] ?? _testUpdates;
+  if (given.isNotEmpty) return given;
+  return Platform.environment.containsKey('TAILLEAF_VAULT_DIR') ? null : UpdateSetup.releases;
+}
+
+/// What the new version does once it is installed. [stayClosed] is for an app that
+/// is quitting anyway.
+enum AfterInstall { show, hide, stayClosed }
+
 /// Replaces this app with the one in [file], which has been checked. If it works,
 /// the app ends. Returns why it did not work.
-Future<String?> install(String file) async {
+Future<String?> install(String file, AfterInstall after) async {
   if (Platform.isWindows) {
     try {
       // It waits until this app is gone, puts the files where this one is, and
@@ -42,10 +56,11 @@ Future<String?> install(String file) async {
       await Process.start(
         file,
         [
-          '/SILENT',
+          after == AfterInstall.show ? '/SILENT' : '/VERYSILENT',
           '/SUPPRESSMSGBOXES',
           '/NORESTART',
           '/UPDATE=1',
+          '/OPEN=${after.name}',
           '/PID=$pid',
           '/DIR=${p.dirname(Platform.resolvedExecutable)}',
         ],
@@ -54,7 +69,7 @@ Future<String?> install(String file) async {
     } on ProcessException catch (e) {
       return 'Windows could not start the installer: ${e.message}';
     }
-    await _channel.invokeMethod<void>('close');
+    if (after != AfterInstall.stayClosed) await _channel.invokeMethod<void>('close');
     return null;
   }
   try {
@@ -132,16 +147,24 @@ Future<void> showWindow() async {
 }
 
 /// What the owner does with the window and its icon.
-/// [onLock] is also called when the computer goes to sleep.
+/// [onLock] is also called when the computer goes to sleep, and [onReplaced] when an
+/// installer that someone else started closes the app. [onQuit] saves, and says
+/// whether the app may end.
 void listen({
+  required Future<bool> Function() onQuit,
   required void Function() onNewNote,
   required void Function() onHidden,
+  required void Function() onShown,
+  required void Function() onReplaced,
   required void Function() onLock,
 }) =>
     _channel.setMethodCallHandler((call) async {
+      if (call.method == 'quit') return onQuit();
       if (call.method == 'lock') onLock();
       if (call.method == 'newNote') onNewNote();
       if (call.method == 'hidden') onHidden();
+      if (call.method == 'shown') onShown();
+      if (call.method == 'replaced') onReplaced();
     });
 
 /// Whether there is something to lock: the menu of the icon then offers it, and a

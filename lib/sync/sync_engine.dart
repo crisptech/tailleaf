@@ -48,8 +48,9 @@ class SyncSetup {
 /// Finds the paired devices, keeps connections to them and pairs new ones.
 ///
 /// It only ever listens on the Tailscale address and only talks to addresses of
-/// the same network. It calls no server. As long as no device is paired and nobody
-/// is about to pair one, it does not listen at all.
+/// the same network. It calls no server; only [updater] may ask one for new versions.
+/// As long as no device is paired and nobody is about to pair one, it does not
+/// listen at all.
 class SyncEngine {
   SyncEngine(this.vault, this.setup, {required this.onNotes, required this.onState}) {
     book = SyncBook.open(
@@ -227,6 +228,7 @@ class SyncEngine {
         _nextVersionLook = DateTime.now().add(const Duration(seconds: 10));
         unawaited(updater!.look());
       }
+      unawaited(updater?.ask());
       await _look();
       if (_stopped) return;
       final now = DateTime.now();

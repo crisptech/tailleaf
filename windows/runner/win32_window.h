@@ -96,6 +96,7 @@ class Win32Window {
   // Whether the app has chosen a theme, and whether to open maximized.
   bool theme_set_ = false;
   bool maximized_ = false;
+  bool shown_ = false;
 
   bool quit_on_close_ = false;
 

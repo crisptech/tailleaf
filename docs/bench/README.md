@@ -83,6 +83,18 @@ Trial versions with their own key, on generated notes. The emulator's times say 
 
 Not measured yet: two real devices over a real Tailscale network, and sync of the other apps.
 
+## Updates from a release server, 2026-12-28
+
+Trial versions with their own key, on Windows, from a server on the same PC. One run each.
+
+| Case | Result |
+|---|---|
+| Window closed, icon next to the clock | installed after 30 s, 0.9 s without the app, back with its window hidden |
+| Quit | installed, the app stays closed |
+| Installer cannot replace a file of the app | the old version comes back after 30 s, and does not try that version again by itself |
+| Started hidden, but Windows shows no icons | the window appears |
+| Typing and quitting at once, words kept | 0 of 6 in 0.4.0, 6 of 6 now |
+
 ## Connections, 2026-12-27
 
 Windows, all apps open at the same time for 10 minutes with a note, each with a scratch profile. Tailleaf
@@ -90,12 +102,14 @@ was paired and synced over the real Tailscale address the whole time, 58 changes
 
 | App | TCP connections outside the Tailscale network | Hosts its browser engine asked for |
 |---|---|---|
-| Tailleaf 0.1.0 | **0** | has no browser engine |
+| Tailleaf 0.1.0 | **0**, see below | has no browser engine |
 | Joplin 3.7.27 | **0** | none |
 | Obsidian 1.15.1 | 1 | 3 |
 | Notion 7.48.0, sign-in page only | 7 | 7 |
 
 - The hosts of Obsidian: `releases.obsidian.md`, `raw.githubusercontent.com`, `a.nel.cloudflare.com`.
+- Since 0.5.0 Tailleaf asks `github.com` for new versions at the start and once an hour, unless **Update by
+  itself** is switched off. This was measured before that.
 - Joplin had its search for updates switched off and no sync set up, so its 0 is the best case.
 - The list of connections was read about 26 times per second, with one gap of 1.0 s. A connection that
   opens and closes in between is missed. For the others the log of their browser engine fills that in.

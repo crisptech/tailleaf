@@ -48,7 +48,11 @@ OutputBaseFilename=Tailleaf-files-only
 Name: desktopicon; Description: "Put a shortcut on the desktop"; Flags: unchecked
 
 [Files]
-Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+; First what a running app holds on to. If that cannot be replaced, the installer
+; stops before it has changed anything.
+Source: "..\build\windows\x64\runner\Release\flutter_windows.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\windows\x64\runner\Release\tailleaf.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\windows\x64\runner\Release\*"; Excludes: "\flutter_windows.dll,\tailleaf.exe"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 Source: "..\build\runtime\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 #ifndef FilesOnly
@@ -66,7 +70,8 @@ Filename: "{app}\tailleaf.exe"; Description: "Open Tailleaf"; Flags: nowait post
 
 [Code]
 { The app updates itself with /SILENT /UPDATE=1 /PID=its process. Then this waits
-  until the app has closed, and opens the app again at the end, whatever happened. }
+  until the app has closed, and opens the app again at the end, whatever happened.
+  /OPEN=hide opens it without its window, /OPEN=stayClosed not at all. }
 function OpenProcess(Access: DWORD; Inherit: BOOL; Id: DWORD): THandle;
   external 'OpenProcess@kernel32.dll stdcall';
 function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
@@ -98,11 +103,14 @@ end;
 procedure DeinitializeSetup;
 var
   Code: Integer;
-  App: String;
+  App, Open, How: String;
 begin
-  if not IsUpdate then
+  Open := ExpandConstant('{param:OPEN|show}');
+  if not IsUpdate or (Open = 'stayClosed') then
     Exit;
+  if Open = 'hide' then
+    How := '--hidden';
   App := AddBackslash(ExpandConstant('{param:DIR|}')) + 'tailleaf.exe';
   if FileExists(App) then
-    Exec(App, '', ExtractFileDir(App), SW_SHOWNORMAL, ewNoWait, Code);
+    Exec(App, How, ExtractFileDir(App), SW_SHOWNORMAL, ewNoWait, Code);
 end;

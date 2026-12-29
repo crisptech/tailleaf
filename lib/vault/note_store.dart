@@ -60,6 +60,9 @@ abstract interface class SyncControl {
   /// Where new versions appear on this computer, or null.
   Future<void> setUpdateFolder(String? folder);
 
+  /// Where new versions are published, or null to ask no server.
+  Future<void> setUpdateWeb(String? web);
+
   /// The app came to the front, or left it.
   Future<void> wake();
   Future<void> sleep();

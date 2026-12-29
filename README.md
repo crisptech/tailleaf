@@ -54,19 +54,21 @@ Tables and pictures are shown as they are typed.
 
 ### Updates
 
-This version has to be installed by hand once. After that the app does it:
+Tailleaf looks for new releases on GitHub when it starts and then once an hour. There is nothing to set up.
+Versions before 0.5.0 cannot do this, so install this one by hand once.
 
-- On Windows, open **Settings**, press **Choose folder for updates** and pick the folder where new versions
-  appear, for example `dist` if you build them yourself. It needs the installer, the Android app and
-  `Tailleaf.update` from the same version.
-- When a newer one is there, a line below the notes offers it. **Update** closes the app, installs the new
-  version and opens it again.
-- The phone offers it too, as soon as it is connected to that PC, and gets it from there. The first time, Android
+- On Windows it fetches a new version and installs it half a minute after you close the window, or when you
+  quit. If the window was closed, it stays closed and notes go on syncing. To have the new version at once,
+  press **Update** in the line below the notes.
+- Notes that are encrypted and unlocked would be locked by that. So with those it waits until you lock them
+  or quit.
+- On Android a line below the notes offers the new version, and **Update** fetches it. The first time, Android
   shows a switch that lets Tailleaf install apps. It may also ask you to confirm. Open the app again afterwards.
 - Google Play Protect may offer to scan the new version. That sends the app, not your notes, to Google. Under
   **More details** you can install it without.
-- Notes, settings and paired devices stay. Both devices refuse files that are older, damaged or not signed by
-  the maker of the app.
+- Notes, settings and paired devices stay. Tailleaf refuses files that are older, damaged or not signed by the
+  maker of the app, wherever they come from.
+- **Settings, Update by itself** switches all of this off. Tailleaf then asks no server.
 
 Tailleaf is not affiliated with or endorsed by Tailscale.
 
@@ -115,10 +117,11 @@ The notes are encrypted with XChaCha20-Poly1305 and the passphrase is stretched 
 
 ## Privacy
 
-- The app talks to your paired devices and to nothing else. There is no account and no tracking.
-  [Measured](docs/bench/README.md) for 10 minutes on Windows while it synced: 0 connections outside the
-  Tailscale network.
-- It also asks no server for new versions. They come from a folder you choose or from a paired device.
+- Your notes go to your paired devices and nowhere else. There is no account and no tracking.
+- Once an hour the app asks GitHub for the latest version of Tailleaf. GitHub sees your internet address and
+  the word "Tailleaf", nothing about you or your notes. **Settings, Update by itself** switches it off.
+- Without that question it talks to your paired devices only. [Measured](docs/bench/README.md) for 10 minutes
+  on Windows while it synced: 0 connections outside the Tailscale network.
 - It listens only on the Tailscale address, and only if a device is paired or the pairing screen is open.
 - Tailscale encrypts the connection. On top of that, paired devices prove to each other with a secret
   key who they are, so other computers in the same Tailscale network cannot read notes.
@@ -154,7 +157,8 @@ flutter build apk --split-per-abi
 ```
 
 `tool/release.ps1` makes the installer, the Android app and the signed `Tailleaf.update`, and needs Inno
-Setup. The app accepts updates signed with the key in `lib/update/key.dart`: put yours there.
+Setup. The app accepts updates signed with the key in `lib/update/key.dart`, from the releases named in
+`lib/update/updater.dart`: put yours there.
 
 ## License
 

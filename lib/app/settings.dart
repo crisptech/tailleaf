@@ -17,6 +17,8 @@ class Settings extends ChangeNotifier {
       _folder = values['folder'] as String?;
       _lastNote = values['lastNote'] as String?;
       _updateFolder = values['updateFolder'] as String?;
+      _autoUpdate = values['autoUpdate'] != false;
+      _triedUpdate = values['triedUpdate'] as String?;
       _showMarks = values['showMarks'] == true;
       _tray = values['tray'] != false;
       _trayTold = values['trayTold'] == true;
@@ -42,6 +44,8 @@ class Settings extends ChangeNotifier {
   String? _folder;
   String? _lastNote;
   String? _updateFolder;
+  bool _autoUpdate = true;
+  String? _triedUpdate;
   ThemeMode _theme = ThemeMode.system;
   bool _showMarks = false;
   bool _tray = true;
@@ -63,6 +67,22 @@ class Settings extends ChangeNotifier {
     if (value == _updateFolder) return;
     _updateFolder = value;
     _save();
+  }
+
+  /// Ask where new versions are published, and install them.
+  bool get autoUpdate => _autoUpdate;
+  set autoUpdate(bool value) {
+    if (value == _autoUpdate) return;
+    _autoUpdate = value;
+    _save();
+  }
+
+  /// The version that was last installed without asking, whether it worked or not.
+  String? get triedUpdate => _triedUpdate;
+  set triedUpdate(String? value) {
+    if (value == _triedUpdate) return;
+    _triedUpdate = value;
+    _write();
   }
 
   /// Keep running next to the clock when the window is closed.
@@ -134,6 +154,8 @@ class Settings extends ChangeNotifier {
           'folder': _folder,
           'lastNote': _lastNote,
           'updateFolder': ?_updateFolder,
+          'autoUpdate': _autoUpdate,
+          'triedUpdate': ?_triedUpdate,
           'theme': _theme.name,
           'showMarks': _showMarks,
           'tray': _tray,

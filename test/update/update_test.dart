@@ -72,6 +72,179 @@ void main() {
         onChange: () {},
       );
 
+  group('from the server', () {
+    late HttpServer server;
+    late String web;
+    late List<String> asked;
+    late int cutAfter;
+    var ranges = true;
+
+    /// The server answers this often.
+    late int up;
+    setUp(() async {
+      asked = [];
+      cutAfter = 1 << 30;
+      ranges = true;
+      up = 1 << 30;
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      web = 'http://127.0.0.1:${server.port}/releases/';
+      server.listen((request) async {
+        final range = request.headers.value('range');
+        asked.add('${request.uri.path}${range == null ? '' : ' $range'}');
+        final answer = request.response;
+        final name = request.uri.pathSegments.last;
+        final file = File(p.join(dist.path, name));
+        final wanted = name == UpdateOffer.fileName ? 'latest/download' : 'download/v0.4.0';
+        if (up-- <= 0 || request.uri.path != '/releases/$wanted/$name' || !file.existsSync()) {
+          answer.statusCode = 404;
+          return answer.close();
+        }
+        var bytes = file.readAsBytesSync();
+        if (range != null && ranges) {
+          bytes = bytes.sublist(int.parse(range.substring(6, range.length - 1)));
+          answer.statusCode = 206;
+        }
+        answer.contentLength = bytes.length;
+        if (bytes.length <= cutAfter) {
+          answer.add(bytes);
+          return answer.close();
+        }
+        // The connection breaks in the middle.
+        final socket = await answer.detachSocket();
+        socket.add(bytes.sublist(0, cutAfter));
+        await socket.flush();
+        socket.destroy();
+      });
+    });
+    tearDown(() => server.close(force: true));
+
+    Updater online(String name, {int build = 3, String? at}) => Updater(
+          UpdateSetup(
+            home: p.join(temp.path, name),
+            platform: 'windows_x64',
+            build: build,
+            key: maker.key,
+          ),
+          onChange: () {},
+        )..web = at ?? web;
+
+    test('a release is found and fetched, with nothing to set up', () async {
+      maker.release(dist, 4, files);
+      final pc = online('pc');
+      await pc.ask();
+      expect(pc.state!.version, '0.4.0');
+      expect(File(await pc.fetch()).readAsBytesSync(), exe);
+      expect(asked, ['/releases/latest/download/Tailleaf.update', '/releases/download/v0.4.0/new.exe']);
+      await pc.ask();
+      expect(asked, hasLength(2), reason: 'not again within the hour');
+    });
+
+    test('it asks at the start by itself, but not before the notes are there', () async {
+      final pc = Updater(
+        UpdateSetup(
+            home: p.join(temp.path, 'pc'), platform: 'windows_x64', build: 3, key: maker.key, web: web),
+        onChange: () {},
+      );
+      maker.release(dist, 4, files);
+      await pc.ask();
+      expect(asked, isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 3100));
+      await pc.ask();
+      expect(pc.state!.version, '0.4.0');
+    });
+
+    test('switched off it asks nobody and offers nothing', () async {
+      maker.release(dist, 4, files);
+      final pc = online('pc')..web = null;
+      await pc.ask();
+      expect(asked, isEmpty);
+      expect(pc.state, isNull);
+      pc.web = web;
+      await pc.ask();
+      expect(pc.state, isNotNull);
+      pc.web = null;
+      expect(pc.state, isNull);
+    });
+
+    test('the same, an older or a foreign release is not offered', () async {
+      for (final (from, build) in [(maker, 3), (maker, 2), (stranger, 9)]) {
+        from.release(dist, build, files);
+        final pc = online('pc');
+        await pc.ask();
+        expect(pc.state, isNull, reason: '$build');
+      }
+      expect(asked, hasLength(3));
+    });
+
+    test('no server, no release and a page of something else do no harm', () async {
+      final gone = online('pc', at: 'http://127.0.0.1:1/');
+      await gone.ask();
+      expect(gone.state, isNull);
+      final none = online('pc');
+      await none.ask();
+      expect(none.state, isNull);
+      dist.createSync();
+      File(p.join(dist.path, UpdateOffer.fileName)).writeAsBytesSync(List.filled(200000, 65));
+      final long = online('pc');
+      await long.ask();
+      expect(long.state, isNull);
+    });
+
+    test('a download that keeps breaking goes on by itself', () async {
+      maker.release(dist, 4, files);
+      final pc = online('pc');
+      await pc.ask();
+      cutAfter = 90000;
+      expect(File(await pc.fetch()).readAsBytesSync(), exe);
+      expect(asked.where((a) => a.contains('new.exe')), hasLength(4), reason: '300,000 bytes');
+      expect(pc.state!.problem, isNull);
+    });
+
+    for (final continues in [true, false]) {
+      test('one that gets nowhere is said, and goes on ${continues ? 'later' : 'from the start'}', () async {
+        maker.release(dist, 4, files);
+        ranges = continues;
+        final pc = online('pc');
+        await pc.ask();
+        cutAfter = 100000;
+        up = 2;
+        await expectLater(pc.fetch(), throwsA(isA<VaultException>()));
+        expect(pc.state!.problem, contains('internet connection'));
+        cutAfter = up = 1 << 30;
+        expect(File(await pc.fetch()).readAsBytesSync(), exe);
+        expect(pc.state!.problem, isNull);
+        expect(asked.last, matches(r'new\.exe bytes=[1-9]\d*-$'));
+      });
+    }
+
+    test('a file that was swapped, cut or made longer is not used', () async {
+      for (final wrong in [[...exe]..[5] ^= 1, exe.sublist(1), [...exe, 0]]) {
+        maker.release(dist, 4, files);
+        final pc = online('pc');
+        await pc.ask();
+        File(p.join(dist.path, 'new.exe')).writeAsBytesSync(wrong);
+        await expectLater(pc.fetch(), throwsA(isA<VaultException>()));
+        expect(File(p.join(temp.path, 'pc', 'new.exe')).existsSync(), isFalse);
+        File(p.join(dist.path, 'new.exe')).writeAsBytesSync(exe);
+        expect(File(await pc.fetch()).readAsBytesSync(), exe, reason: 'and the next try works');
+        Directory(p.join(temp.path, 'pc')).deleteSync(recursive: true);
+      }
+    });
+
+    test('what was fetched stays if the notes are opened again', () async {
+      maker.release(dist, 4, files);
+      final pc = online('pc');
+      await pc.ask();
+      final file = File(await pc.fetch());
+      UpdateSetup setup(bool clear) => UpdateSetup(
+          home: p.join(temp.path, 'pc'), platform: 'windows_x64', build: 3, clear: clear);
+      Updater(setup(false), onChange: () {});
+      expect(file.existsSync(), isTrue);
+      Updater(setup(true), onChange: () {});
+      expect(file.existsSync(), isFalse, reason: 'left from the last update');
+    });
+  });
+
   test('the version is the same everywhere', () {
     final line = File('pubspec.yaml').readAsLinesSync().firstWhere((l) => l.startsWith('version:'));
     expect(line, 'version: $appVersion+$appBuild');

@@ -378,6 +378,7 @@ class _Sync implements SyncControl {
       engine.updater?.fetch() ?? Future.error(const VaultException('There is no new version.'));
   static void Function(SyncEngine) _look(String? folder) =>
       (engine) => engine.updater?.folder = folder;
+  static void Function(SyncEngine) _ask(String? web) => (engine) => engine.updater?.web = web;
   static Future<void> _open(SyncEngine engine) => engine.openPairing();
   static void _close(SyncEngine engine) => engine.closePairing();
   static void _show(SyncEngine engine) => engine.showCode();
@@ -401,6 +402,8 @@ class _Sync implements SyncControl {
   Future<String> fetchUpdate() => _service._call(_fetch);
   @override
   Future<void> setUpdateFolder(String? folder) => _service._call(_look(folder));
+  @override
+  Future<void> setUpdateWeb(String? web) => _service._call(_ask(web));
   @override
   Future<void> wake() => _service._call(_wake);
   @override

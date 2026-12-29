@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 (2026-12-28)
+
+- Tailleaf updates itself. It looks for new releases on GitHub when it starts and then once an hour, with nothing
+  to set up. On Windows it installs them after you close the window, or when you quit, and comes back next to the
+  clock if it was there. On Android it offers them, and you confirm. A download that breaks off goes on
+  by itself. **Settings, Update by itself** switches it
+  off, and then the app asks no server. In a test on Windows with a closed window, the app was away for 0.9 s while
+  the new version was installed. Install this version by hand: earlier ones do not look on GitHub.
+- The settings no longer ask for a folder for updates. One that you chose before goes on working.
+- Fixed: text typed in the last 0.4 s before Tailleaf quit was lost on Windows. In a test that typed and quit at
+  once, 0.4.0 kept it in 0 of 6 tries, this version in 6 of 6.
+- Fixed: a damaged part of a new version made the next try fail as well.
+
 ## 0.4.0 (2026-12-28)
 
 - Encrypted notes. **Settings, Encryption, Encrypt notes** encrypts everything Tailleaf keeps on a device:
