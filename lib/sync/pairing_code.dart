@@ -56,6 +56,8 @@ class PairingCode {
   final int _place;
   final Uint8List secret;
 
+  /// The place of the port among the ports of the app, of which only the last two
+  /// bits fit in here.
   int get portStep => _place & 3;
 
   /// The address, on the same network as [mine].

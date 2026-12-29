@@ -21,12 +21,14 @@ void main() {
   final running = <VaultService>{};
   // Windows sets ranges of ports aside for virtual machines, others each time.
   late int port;
+  late List<int> ports;
   setUpAll(() async {
     for (;;) {
       port = 48000 + Random().nextInt(8000);
+      ports = [for (var i = 0; i < 4; i++) port + i, for (var i = 1; i < 5; i++) port - 5000 * i];
       try {
-        for (var step = 0; step < 4; step++) {
-          await (await ServerSocket.bind(InternetAddress.loopbackIPv4, port + step)).close();
+        for (final port in ports) {
+          await (await ServerSocket.bind(InternetAddress.loopbackIPv4, port)).close();
         }
         return;
       } on SocketException {
@@ -45,7 +47,12 @@ void main() {
   });
 
   Future<VaultService> start(String name,
-      {bool mobile = false, String? shown, UpdateSetup? update, String? secret}) async {
+      {bool mobile = false,
+      String? shown,
+      UpdateSetup? update,
+      String? secret,
+      List<int>? at,
+      String address = '127.0.0.1'}) async {
     final service = await VaultService.start(
       secret: secret,
       root: p.join(home.path, name),
@@ -54,9 +61,9 @@ void main() {
         bookFile: p.join(home.path, '$name-sync.db'),
         name: name,
         mobile: mobile,
-        address: '127.0.0.1',
+        address: address,
         shownAddress: shown,
-        port: port,
+        ports: at ?? ports,
         update: update,
       ),
     );
@@ -257,6 +264,75 @@ void main() {
     expect(await open(), isTrue);
     await pc.sync!.closePairing();
     await until(() async => !await open(), 'closed again');
+  });
+
+  Future<void> take(int port) async {
+    final other = await ServerSocket.bind('127.0.0.1', port);
+    addTearDown(other.close);
+  }
+
+  test('a phone finds the computer again on whatever port that had to use', () async {
+    // Each pair has its own address, so that all can move at the same time.
+    Future<int> move(int place) async {
+      final address = '127.0.0.${10 + place}';
+      var pc = await start('PC$place', address: address);
+      final phone = await start('Phone$place', mobile: true, address: address);
+      await pair(pc, phone);
+      await stop(pc);
+      final watch = Stopwatch()..start();
+      pc = await start('PC$place', at: [ports[place]], address: address);
+      final note = await pc.create('moved');
+      await until(() => read('Phone$place', note.path) == 'moved', 'found at place $place');
+      return watch.elapsedMilliseconds;
+    }
+
+    // The phone itself has the second one.
+    final waits = await Future.wait([for (var place = 2; place < 8; place++) move(place)]);
+    // ignore: avoid_print
+    print('found again on ${waits.length} other ports, after $waits ms');
+  });
+
+  for (final (what, says) in [('nonsense', 'HTTP/1.1 400 Bad Request\r\n\r\n'), ('nothing', '')]) {
+    test('another program on the old port that says $what is passed over', () async {
+      var pc = await start('PC');
+      final phone = await start('Phone', mobile: true);
+      await pair(pc, phone);
+      final problems = <String>{};
+      phone.sync!.states.listen((s) => problems.addAll([?s.devices.firstOrNull?.problem]));
+      await stop(pc);
+      final other = await ServerSocket.bind('127.0.0.1', port);
+      addTearDown(other.close);
+      final callers = <Socket>[];
+      other.listen((s) {
+        callers.add(s);
+        s.listen((_) {}, onError: (_) {});
+        s.add(says.codeUnits);
+      });
+      pc = await start('PC');
+      final note = await pc.create('passed');
+      await until(() => read('Phone', note.path) == 'passed', 'found behind it');
+      expect(callers, isNotEmpty);
+      expect(problems, isEmpty);
+    });
+  }
+
+  test('a device that knows only the first four ports still pairs and syncs', () async {
+    final pc = await start('PC');
+    final old = await start('Phone', mobile: true, at: ports.sublist(0, 4));
+    await pair(pc, old);
+    final note = await pc.create('old and new');
+    await until(() => read('Phone', note.path) == 'old and new', 'arrives');
+  });
+
+  test('devices pair and sync when all ports in a row are taken', () async {
+    for (var step = 0; step < 4; step++) {
+      await take(port + step);
+    }
+    final pc = await start('PC');
+    final phone = await start('Phone', mobile: true);
+    await pair(pc, phone);
+    final note = await pc.create('apart');
+    await until(() => read('Phone', note.path) == 'apart', 'arrives');
   });
 
   test('a removed device gets nothing more', () async {

@@ -18,7 +18,7 @@ Future<void> _app((String, SendPort) setup) async {
       name: 'Phone',
       mobile: true,
       address: '127.0.0.1',
-      port: _port,
+      ports: const [_port],
     ),
   );
   await service.refresh();

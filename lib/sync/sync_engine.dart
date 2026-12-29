@@ -24,7 +24,7 @@ class SyncSetup {
     required this.mobile,
     this.address,
     this.shownAddress,
-    this.port = 47800,
+    this.ports = usualPorts,
     this.update,
   });
 
@@ -39,7 +39,14 @@ class SyncSetup {
 
   /// What others have to call to reach [address], if that differs.
   final String? shownAddress;
-  final int port;
+
+  /// Where this device can be called: the first of these that is free. The others
+  /// must know the same ones, in the same order.
+  final List<int> ports;
+
+  /// Windows sets blocks of ports aside for virtual machines, others each time. So
+  /// the later ones are far from each other. Versions before 0.5.1 know the first four.
+  static const usualPorts = [47800, 47801, 47802, 47803, 17853, 23687, 31247, 39461];
 
   /// How to find new versions of the app. Null if it cannot replace itself.
   final UpdateSetup? update;
@@ -64,7 +71,6 @@ class SyncEngine {
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
 
-  static const portSteps = 4;
   static const _silence = Duration(seconds: 12);
   static const _dead = Duration(seconds: 30);
   static const _codeTime = Duration(minutes: 10);
@@ -93,7 +99,9 @@ class SyncEngine {
 
   ServerSocket? _server;
   InternetAddress? _address;
-  int _portStep = 0;
+
+  /// The place of the port in use among [SyncSetup.ports].
+  int _place = 0;
   DateTime _nextLook = DateTime(0);
   String? _bindProblem;
   bool _pairing = false;
@@ -189,15 +197,15 @@ class SyncEngine {
     _server = null;
     _address = found;
     _bindProblem = null;
-    for (var step = 0; found != null && step < portSteps; step++) {
+    for (var place = 0; found != null && place < setup.ports.length; place++) {
       try {
-        final server = await ServerSocket.bind(found, setup.port + step);
+        final server = await ServerSocket.bind(found, setup.ports[place]);
         if (_stopped) {
           await server.close();
           return;
         }
         _server = server;
-        _portStep = step;
+        _place = place;
         server.listen(_accept, onError: (_) => _forgetServer(), onDone: _forgetServer);
         break;
       } on SocketException {
@@ -295,7 +303,7 @@ class SyncEngine {
         'id': book.me,
         'name': setup.name,
         'mobile': setup.mobile,
-        'port': setup.port + _portStep,
+        'port': setup.ports[_place],
       };
 
   Future<Socket> _connect(InternetAddress address, int port, {int seconds = 4}) =>
@@ -303,17 +311,66 @@ class SyncEngine {
           sourceAddress: setup.address == null ? null : _address,
           timeout: Duration(seconds: seconds));
 
+  /// Calls all [ports] at once and keeps the first where the other side proves that
+  /// it knows [key]. Another program may answer at the others. If none does, throws
+  /// what says most: a refusal by Tailleaf, else what came from the first port.
+  Future<({Wire wire, int port})> _call(
+      InternetAddress address, List<int> ports, Map<String, Object?> hello, List<int> key,
+      {int seconds = 4}) {
+    final found = Completer<({Wire wire, int port})>();
+    final failed = <int, (Object, StackTrace)>{};
+    Future<void> one(int port) async {
+      Wire? wire;
+      try {
+        wire = Wire(await _connect(address, port, seconds: seconds));
+        if (!found.isCompleted) await wire.dial(hello, key).timeout(const Duration(seconds: 8));
+        if (found.isCompleted) return wire.close();
+        found.complete((wire: wire, port: port));
+      } catch (e, trace) {
+        wire?.close();
+        failed[port] = (e, trace);
+        if (failed.length < ports.length || found.isCompleted) return;
+        final (why, where) =
+            failed.values.where((f) => f.$1 is Refusal).firstOrNull ?? failed[ports.first]!;
+        found.completeError(why, where);
+      }
+    }
+
+    ports.forEach(one);
+    return found.future;
+  }
+
+  /// Calls [device] where it was last. It may have had to move to another port since,
+  /// and cannot tell a phone. So the second try looks at all of them, and then every
+  /// fifth, because most of the time the other device is just off.
+  Future<({Wire wire, int port})> _find(Device device) async {
+    final address = InternetAddress(device.address);
+    final hello = {'for': 'notes', ..._me};
+    final all = {device.port, ...setup.ports}.toList();
+    if ((_failures[device.id] ?? 0) % 5 == 1) return _call(address, all, hello, device.key);
+    try {
+      return await _call(address, [device.port], hello, device.key);
+    } on SocketException {
+      rethrow;
+    } on Refusal {
+      rethrow;
+    } catch (_) {
+      // Another program has that port now, so the device is on and somewhere else.
+      return _call(address, all, hello, device.key);
+    }
+  }
+
   Future<void> _dial(Device device) async {
     _dialing.add(device.id);
-    Wire? wire;
     try {
-      wire = Wire(await _connect(InternetAddress(device.address), device.port));
-      await wire.dial({'for': 'notes', ..._me}, device.key).timeout(const Duration(seconds: 8));
+      final (:wire, :port) = await _find(device);
       _failures.remove(device.id);
       _dialing.remove(device.id);
+      // It may have been removed, or paired again with another key, meanwhile.
+      final now = _devices.where((d) => d.id == device.id).firstOrNull;
+      if (now != null && now.port != port && !_stopped) _putDevice(now.change(port: port));
       _use(device, wire, dialed: true);
     } catch (e) {
-      wire?.close();
       final failures = _failures[device.id] = (_failures[device.id] ?? 0) + 1;
       // A phone is only awake while someone looks at it, so it tries often.
       final wait = setup.mobile ? 2 : (failures < 5 ? 3 : 15);
@@ -447,7 +504,7 @@ class SyncEngine {
     }
     final address =
         setup.shownAddress == null ? _address! : InternetAddress(setup.shownAddress!);
-    _code = PairingCode.make(address, _portStep);
+    _code = PairingCode.make(address, _place);
     _codeEnds = DateTime.now().add(_codeTime);
     _tries = 0;
     _tell();
@@ -489,14 +546,17 @@ class SyncEngine {
     final mine = _address;
     if (mine == null) throw const VaultException('Tailscale is not connected on this device.');
     final address = code.address(mine);
-    if (address == mine && code.portStep == _portStep && _server != null) {
+    if (address == mine && code.portStep == _place & 3 && _server != null) {
       throw const VaultException('That is the code of this device. Type it on the other one.');
     }
     Wire? wire;
     try {
-      wire = Wire(await _connect(address, setup.port + code.portStep, seconds: 8));
-      await wire
-          .dial({'for': 'pairing', ..._me}, _pairingKey(code)).timeout(const Duration(seconds: 8));
+      final ports = [
+        for (final (place, port) in setup.ports.indexed)
+          if (place & 3 == code.portStep) port,
+      ];
+      final hello = {'for': 'pairing', ..._me};
+      wire = (await _call(address, ports, hello, _pairingKey(code), seconds: 8)).wire;
       final answer = (await wire.read().timeout(const Duration(seconds: 8))).values;
       final device = _deviceFrom(answer, base64Decode(answer['key']! as String), address);
       _links[device.id]?.close();

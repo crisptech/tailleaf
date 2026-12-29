@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 (2026-12-29)
+
+- Fixed: sync stopped without a word when Tailleaf on the computer had to use another network port than before,
+  for example because Windows keeps blocks of ports for virtual machines. The phone now looks for the computer on
+  all ports of the app. Nothing has to be paired again. In a test, 0.5.0 did not find the computer in 40 s, and
+  this version found it in under 7 s on each of 6 other ports. If the app was open all the time, it can take half
+  a minute or more. After opening it again, it took 8 s.
+- Fixed: sync could not start when Windows kept all four ports of the app. There are four more now, far apart.
+  Update both devices, because 0.5.0 only knows the first four.
+
 ## 0.5.0 (2026-12-28)
 
 - Tailleaf updates itself. It looks for new releases on GitHub when it starts and then once an hour, with nothing

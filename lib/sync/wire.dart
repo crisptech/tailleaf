@@ -32,6 +32,11 @@ bool sameSecret(List<int> a, List<int> b) {
   return different == 0;
 }
 
+/// The other side is Tailleaf and said no.
+class Refusal extends WireException {
+  const Refusal(super.message);
+}
+
 /// One connection to another device.
 ///
 /// Tailscale encrypts it. What this adds is proof: before anything else both
@@ -204,12 +209,12 @@ class Wire {
     final mine = base64Encode(randomBytes(24));
     _hello({...hello, 'app': 'tailleaf', 'protocol': 1, 'nonce': mine});
     final answer = await _heard();
-    if (answer['refused'] case final String why) throw WireException(why);
+    if (answer['refused'] case final String why) throw Refusal(why);
     final nonces = '$mine ${answer['nonce']}';
     final said = jsonEncode(hello);
     _hello({'proof': base64Encode(_proof(key, 'dialer', nonces, said))});
     final last = await _heard();
-    if (last['refused'] case final String why) throw WireException(why);
+    if (last['refused'] case final String why) throw Refusal(why);
     if (!sameSecret(
         base64Decode(last['proof'] as String? ?? ''), _proof(key, 'listener', nonces, said))) {
       throw const WireException('The other device could not prove who it is.');
