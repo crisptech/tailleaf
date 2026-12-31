@@ -70,7 +70,7 @@ class PeerSession {
   void start() {
     problem = null;
     _wanted.clear();
-    _say('digest', {'parts': replica.digest()});
+    _say('digest', {'parts': replica.digest(), 'dates': replica.book.isDated(device.id)});
   }
 
   /// Notes that wait for another device to join them.
@@ -143,7 +143,16 @@ class PeerSession {
     final (:values, :bytes) = message;
     switch (values['t']) {
       case 'digest':
+        // Versions before 0.6.0 do not mention dates and could not use them.
+        if (values['dates'] case final bool done when !done || !replica.book.isDated(device.id)) {
+          _say('dates', {'notes': replica.dates()});
+        }
         _compare((values['parts']! as List).cast<String>());
+      case 'dates':
+        final changed = replica
+            .takeDates([for (final v in values['notes']! as List) (v as List).cast<Object?>()]);
+        replica.book.setDated(device.id);
+        if (changed) onNotes?.call();
       case 'index':
         _index([
           for (final v in values['notes']! as List)

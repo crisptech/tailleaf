@@ -271,6 +271,30 @@ void main() {
     addTearDown(other.close);
   }
 
+  test('pairing can be cancelled while nobody answers', () async {
+    // Another program that takes the call and says nothing.
+    const address = '127.0.0.40';
+    final silent = await ServerSocket.bind(address, ports[1]);
+    addTearDown(silent.close);
+    final called = Completer<Socket>();
+    silent.listen(called.complete);
+    final phone = await start('Phone', mobile: true, address: address, at: [ports[0], ports[1]]);
+    await phone.sync!.openPairing();
+    final watch = Stopwatch()..start();
+    final failed = expectLater(
+        phone.sync!.enterCode(PairingCode.make(InternetAddress(address), 1).toString()),
+        throwsA(isA<VaultException>().having((e) => e.message, 'message', contains('cancelled'))));
+    final socket = await called.future;
+    await phone.sync!.cancelEntering();
+    await failed;
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)), reason: 'it took 8 s before');
+    socket.destroy();
+    // And the right code works afterwards.
+    final pc = await start('PC', address: '127.0.0.41');
+    final other = await start('Other', address: '127.0.0.41');
+    await pair(pc, other);
+  });
+
   test('a phone finds the computer again on whatever port that had to use', () async {
     // Each pair has its own address, so that all can move at the same time.
     Future<int> move(int place) async {

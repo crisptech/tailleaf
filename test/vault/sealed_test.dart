@@ -418,4 +418,31 @@ void main() {
     await VaultService.decrypt(place, passphrase);
     expect(plainNotes(place), {...before, 'Fresh.md': '# Fresh\n\nquokka'});
   });
+
+  test('the key itself opens the notes, but only with the key file it came from', () async {
+    fill(place);
+    // One more is in the trash.
+    final notes = plainNotes(place).length - 1;
+    Future<VaultService> start(KeptKey key) => VaultService.start(
+        root: place.root, indexFile: place.index, keyCopy: place.keyCopy, key: key);
+    await VaultService.encrypt(place, passphrase);
+    await expectLater(VaultService.keyOf(place, 'wrong passphrase'), throwsA(isA<WrongSecret>()));
+    final key = await VaultService.keyOf(place, passphrase);
+    var service = await start(key);
+    await service.refresh();
+    expect((await service.list()).length, notes);
+    expect((await service.protection()).damaged, 0);
+    await service.stop();
+
+    // With a wrong key all notes would look damaged, so it must not get that far.
+    await VaultService.changePassphrase(place, passphrase, 'another long phrase');
+    await expectLater(start(key), throwsA(isA<WrongSecret>()));
+    final now = place.readKey()!.id;
+    await expectLater(start(KeptKey(Uint8List(31), now)), throwsA(isA<WrongSecret>()));
+    service = await start(KeptKey(key.bytes, now));
+    await service.refresh();
+    expect((await service.list()).length, notes, reason: 'the notes keep their key');
+    expect((await service.protection()).damaged, 0);
+    await service.stop();
+  });
 }

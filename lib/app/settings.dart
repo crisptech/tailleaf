@@ -137,6 +137,9 @@ class Settings extends ChangeNotifier {
         keyCopy: p.join(data.path, 'key-$_folderId.json'),
       );
 
+  /// The key of encrypted notes, which only a fingerprint opens.
+  File get fingerprintFile => File(p.join(data.path, 'fingerprint-$_folderId.json'));
+
   String get _folderId =>
       sha256.convert(utf8.encode(p.canonicalize(folder))).toString().substring(0, 12);
 

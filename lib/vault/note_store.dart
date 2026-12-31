@@ -52,6 +52,9 @@ abstract interface class SyncControl {
 
   /// Pairs with the device that shows [code]. Returns the name of that device.
   Future<String> enterCode(String code);
+
+  /// Makes [enterCode] give up at once.
+  Future<void> cancelEntering();
   Future<void> removeDevice(String id);
 
   /// Brings the new version of the app here. Returns the checked file.
@@ -62,6 +65,10 @@ abstract interface class SyncControl {
 
   /// Where new versions are published, or null to ask no server.
   Future<void> setUpdateWeb(String? web);
+
+  /// Asks [web] for a new version now. [states] has it afterwards, if there is one.
+  /// Throws a [VaultException] if there was no answer.
+  Future<void> checkForUpdate(String web);
 
   /// The app came to the front, or left it.
   Future<void> wake();

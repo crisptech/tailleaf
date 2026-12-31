@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:tailleaf/vault/note_file.dart';
+import 'package:tailleaf/vault/note_index.dart';
 import 'package:tailleaf/vault/vault.dart';
 import 'package:tailleaf/vault/vault_service.dart';
 
@@ -67,10 +68,12 @@ void main() {
   test('titles and snippets leave the Markdown out', () {
     expect(
       describe('\n# Big **plan**\n\n---\n- [ ] call [Sam](http://x)\n> and `write`', 'x'),
-      (title: 'Big plan', snippet: 'call Sam and write'),
+      (title: 'Big plan', snippet: 'call Sam \u00B7 and write'),
     );
     expect(describe('  \n\n', 'File name'), (title: 'File name', snippet: ''));
     expect(describe('snake_case stays', '').title, 'snake_case stays');
+    expect(describe('T\nCellar key\nWho reads it?\nName', '').snippet,
+        'Cellar key \u00B7 Who reads it? Name');
   });
 
   test('file names are safe on Windows', () {
@@ -157,8 +160,25 @@ void main() {
       at('one.md').writeAsStringSync('# One\n\n- [ ] rye\n\n> Plant the **garlic** soon');
       vault.refresh();
       final found = vault.search('garlic').single.snippet;
-      expect(found, contains('rye Plant the garlic soon'));
+      expect(found, contains('rye \u00B7 Plant the garlic soon'));
       expect(found, isNot(matches(RegExp(r'[>*#\[]'))));
+    });
+
+    test('search says which words it found, near the start of the excerpt', () {
+      final vault = openVault();
+      at('one.md').writeAsStringSync('# Crème plan\n\nThe wall is wide and the oven sits far from the '
+          'left side. The snake_case oak board, Oaks and **OAK**.');
+      vault.refresh();
+      List<String> marked(NoteSummary n, String text) => [for (final m in n.foundIn(text)) m[0]!];
+      final oak = vault.search('oak').single;
+      expect(marked(oak, oak.snippet), ['oak', 'Oaks', 'OAK']);
+      expect(marked(oak, oak.title), isEmpty);
+      expect(oak.snippet.indexOf('oak'), lessThan(24));
+      expect(oak.snippet, startsWith('\u2026 '));
+      expect(oak.snippet, contains('snake_case oak board, Oaks and OAK.'));
+      final plan = vault.search('creme pl').single;
+      expect(marked(plan, plan.title), ['Crème', 'plan']);
+      expect(vault.list().single.found, isEmpty);
     });
 
     test('the trash lists the last deleted note first, and knows where it was', () {

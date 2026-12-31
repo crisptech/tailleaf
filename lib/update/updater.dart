@@ -71,8 +71,9 @@ class Updater {
 
   String? _web;
 
-  /// What the server has.
+  /// What the server has, and which one it was: a check by hand works without [_web].
   UpdateOffer? _published;
+  String? _publishedAt;
 
   /// Not at once: the notes come first at the start.
   DateTime _nextAsk = DateTime.now().add(const Duration(seconds: 3));
@@ -95,7 +96,7 @@ class Updater {
     ({UpdateOffer offer, String? web, void Function(Message)? from})? best;
     if (_fits(_own)) best = (offer: _own!, web: null, from: null);
     if (_fits(_published) && _published!.build > (best?.offer.build ?? 0)) {
-      best = (offer: _published!, web: _web, from: null);
+      best = (offer: _published!, web: _publishedAt, from: null);
     }
     for (final MapEntry(key: from, value: offer) in _others.entries) {
       if (_fits(offer) && offer.build > (best?.offer.build ?? 0)) {
@@ -166,7 +167,40 @@ class Updater {
     if (web == null || DateTime.now().isBefore(_nextAsk)) return;
     _nextAsk = DateTime.now().add(_askEvery);
     try {
-      final found = UpdateOffer.read(
+      final found = await _latest(web);
+      if (web == _web) _publish(found, web);
+    } on Exception {
+      // No connection, for example. What was found before still holds.
+      if (web == _web) _nextAsk = DateTime.now().add(_askAgain);
+    }
+  }
+
+  /// Asks [web] at once, because the owner wants to know, also if nothing is asked
+  /// by itself. Throws a [VaultException] if there was no proper answer.
+  Future<void> check(String web) async {
+    final UpdateOffer? found;
+    try {
+      found = await _latest(web);
+    } on Exception {
+      throw const VaultException('GitHub did not answer. Is there an internet connection?');
+    }
+    if (found == null) {
+      throw const VaultException('GitHub gave no proper answer. Try again later.');
+    }
+    if (_web != null) _nextAsk = DateTime.now().add(_askEvery);
+    _publish(found, web);
+  }
+
+  void _publish(UpdateOffer? found, String web) {
+    if (found?.text == _published?.text) return;
+    _published = found;
+    _publishedAt = web;
+    _problem = null;
+    onChange();
+  }
+
+  /// Null if it is not signed by the maker of the app.
+  Future<UpdateOffer?> _latest(String web) async => UpdateOffer.read(
         await _online((client) async {
           final bytes = <int>[];
           final answer = await _get(client, '${web}latest/download/${UpdateOffer.fileName}');
@@ -178,15 +212,6 @@ class Updater {
         }),
         key: setup.key,
       );
-      if (web != _web || found?.text == _published?.text) return;
-      _published = found;
-      _problem = null;
-      onChange();
-    } on Exception {
-      // No connection, for example. What was found before still holds.
-      if (web == _web) _nextAsk = DateTime.now().add(_askAgain);
-    }
-  }
 
   static Future<T> _online<T>(Future<T> Function(HttpClient client) run) async {
     final client = HttpClient()

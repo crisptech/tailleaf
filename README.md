@@ -23,14 +23,15 @@ phones for long yet. Keep a copy of notes that matter.**
 - Notes save themselves.
 - Every note is a plain `.md` file. On Windows they are in a normal folder (`Documents\Tailleaf`, or one
   you choose), on Android inside the app.
-- Search all notes as you type.
+- Search all notes as you type. The words it found stand out.
 - Change a file with another program and it shows up here, and on your other devices.
 - Deleted notes go to a `.trash` folder inside the notes folder, with Undo. **Settings, Show
   deleted notes** brings them back later. Nothing empties that folder by itself.
 - On Windows, closing the window keeps Tailleaf running as an icon next to the clock, so notes go on syncing.
   Click the icon to open it, right-click it for a new note or to quit. **Settings, Keep running when closed**
   switches this off.
-- Encrypt the notes on a device with a passphrase, if you like. See [Encrypted notes](#encrypted-notes).
+- Encrypt the notes on a device with a passphrase, if you like, and open them on the phone with your
+  fingerprint. See [Encrypted notes](#encrypted-notes).
 - Light and dark theme.
 
 | Key | Does |
@@ -68,7 +69,9 @@ Versions before 0.5.0 cannot do this, so install this one by hand once.
   **More details** you can install it without.
 - Notes, settings and paired devices stay. Tailleaf refuses files that are older, damaged or not signed by the
   maker of the app, wherever they come from.
-- **Settings, Update by itself** switches all of this off. Tailleaf then asks no server.
+- **Settings, Check now** looks for a new version at once, on the computer and on the phone.
+- **Settings, Update by itself** switches all of this off. Tailleaf then asks no server, unless you press
+  **Check now**.
 
 Tailleaf is not affiliated with or endorsed by Tailscale.
 
@@ -94,6 +97,10 @@ passphrase when it starts.
 - The notes lock when you quit, when the computer sleeps, and with Ctrl+L or the lock below the notes. The
   phone locks 5 minutes after you leave the app. Locked notes do not sync. Closing the window on Windows does
   not lock them if Tailleaf goes on next to the clock.
+- On a phone with Android 9 or later and a fingerprint set up, **Settings, Unlock with fingerprint** saves you the
+  typing. The passphrase is still needed every two weeks, after another fingerprint was added to the phone, and
+  while Android blocks fingerprints after too many wrong ones. Everyone whose fingerprint is set up on the phone
+  can open the notes. The PIN of the phone cannot.
 - Other programs cannot open encrypted notes. The files are in the folder `Encrypted`. Back them up together
   with `Tailleaf.key`, which is locked with your passphrase.
 - **Turn off** makes Markdown files of all notes again.
@@ -101,6 +108,9 @@ passphrase when it starts.
 What it does not do: readable copies from before can remain in backups, and on the disk until it is written
 over. It does not protect against a harmful program that runs while the notes are open. The number of
 notes, their sizes and when they were changed can still be seen.
+
+For the fingerprint, the app keeps the key of the notes, encrypted with a key in the Android Keystore that only
+works for an accepted fingerprint. The passphrase itself is never kept.
 
 The notes are encrypted with XChaCha20-Poly1305 and the passphrase is stretched with Argon2id, both from
 [libsodium](https://libsodium.org). The index is encrypted by
@@ -119,7 +129,7 @@ The notes are encrypted with XChaCha20-Poly1305 and the passphrase is stretched 
 
 - Your notes go to your paired devices and nowhere else. There is no account and no tracking.
 - Once an hour the app asks GitHub for the latest version of Tailleaf. GitHub sees your internet address and
-  the word "Tailleaf", nothing about you or your notes. **Settings, Update by itself** switches it off.
+  the word "Tailleaf", nothing about you or your notes. **Settings, Update by itself** switches it off. **Check now** there asks once.
 - Without that question it talks to your paired devices only. [Measured](docs/bench/README.md) for 10 minutes
   on Windows while it synced: 0 connections outside the Tailscale network.
 - It listens only on the Tailscale address, and only if a device is paired or the pairing screen is open.

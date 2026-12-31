@@ -26,6 +26,10 @@ class Encryption {
   /// Returns the new recovery key.
   Future<String> change(Settings settings, String secret, String passphrase) =>
       VaultService.changePassphrase(settings.place, secret, passphrase);
+
+  /// The key itself, to be kept behind a fingerprint.
+  Future<KeptKey> key(Settings settings, String secret) =>
+      VaultService.keyOf(settings.place, secret);
 }
 
 /// A field for a passphrase, which can be shown.
@@ -35,10 +39,12 @@ class SecretField extends StatefulWidget {
     required this.controller,
     required this.label,
     this.autofocus = false,
+    this.focus,
     this.onSubmitted,
   });
 
   final TextEditingController controller;
+  final FocusNode? focus;
   final String label;
   final bool autofocus;
   final VoidCallback? onSubmitted;
@@ -55,6 +61,7 @@ class _SecretFieldState extends State<SecretField> {
     final p = Palette.of(context);
     return TextField(
       controller: widget.controller,
+      focusNode: widget.focus,
       autofocus: widget.autofocus,
       obscureText: !_shown,
       autocorrect: false,
@@ -81,12 +88,29 @@ class _SecretFieldState extends State<SecretField> {
   }
 }
 
-/// Instead of the notes, until someone types the passphrase.
+/// Instead of the notes, until someone types the passphrase or uses a fingerprint.
 class LockScreen extends StatefulWidget {
-  const LockScreen({super.key, required this.onUnlock, this.onChooseFolder});
+  const LockScreen({
+    super.key,
+    required this.onUnlock,
+    this.onFingerprint,
+    this.asksFirst = false,
+    this.hint,
+    this.onChooseFolder,
+  });
 
   /// Returns why it did not work.
   final Future<String?> Function(String secret) onUnlock;
+
+  /// Null if a fingerprint cannot open them now. Returns why it did not work, or
+  /// nothing if the owner took the question away.
+  final Future<String?> Function()? onFingerprint;
+
+  /// Asks for the fingerprint without being told to.
+  final bool asksFirst;
+
+  /// Why the passphrase is needed.
+  final String? hint;
 
   /// Null where the notes have only one place.
   final VoidCallback? onChooseFolder;
@@ -97,15 +121,51 @@ class LockScreen extends StatefulWidget {
 
 class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
   Timer? _keyboard;
+  final _focus = FocusNode();
   final _secret = TextEditingController();
   bool _busy = false;
   String? _error;
+
+  /// The question for the fingerprint comes once each time the app is opened.
+  late bool _asks = widget.asksFirst && widget.onFingerprint != null;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _askForKeyboard();
+    if (_asks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _askFirst());
+    } else {
+      _askForKeyboard();
+    }
+  }
+
+  /// Android shows the question only above an app that is in front.
+  void _askFirst() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (!mounted || !_asks || state != null && state != AppLifecycleState.resumed) return;
+    _asks = false;
+    _useFingerprint();
+  }
+
+  Future<void> _useFingerprint() async {
+    final ask = widget.onFingerprint;
+    if (_busy || ask == null) return;
+    _keyboard?.cancel();
+    _focus.unfocus();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final problem = await ask();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = problem;
+    });
+    _focus.requestFocus();
+    // Android puts the app back in front only after this, and then asks for it.
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) _askForKeyboard();
   }
 
   /// Android ignores the field's own wish while the window has no focus yet, as at
@@ -121,13 +181,18 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _askForKeyboard();
+    if (state == AppLifecycleState.paused) {
+      _asks = widget.onFingerprint != null;
+    } else if (state == AppLifecycleState.resumed && !_busy) {
+      _asks ? _askFirst() : _askForKeyboard();
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _keyboard?.cancel();
+    _focus.dispose();
     _secret.dispose();
     super.dispose();
   }
@@ -144,6 +209,11 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
       _busy = false;
       _error = problem;
     });
+    if (problem == null) return;
+    // The next key replaces what was wrong.
+    _focus.requestFocus();
+    _secret.selection = TextSelection(baseOffset: 0, extentOffset: _secret.text.length);
+    _askForKeyboard();
   }
 
   @override
@@ -161,11 +231,16 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text('Your notes are locked', style: Type.heading.copyWith(color: p.ink)),
+                  if (widget.hint case final hint?) ...[
+                    const SizedBox(height: 8),
+                    Text(hint, style: Type.body.copyWith(color: p.quiet)),
+                  ],
                   const SizedBox(height: 16),
                   SecretField(
                     controller: _secret,
                     label: 'Passphrase',
-                    autofocus: true,
+                    focus: _focus,
+                    autofocus: !_asks,
                     onSubmitted: _unlock,
                   ),
                   if (_error case final error?) ...[
@@ -177,6 +252,14 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
                     onPressed: _busy ? null : _unlock,
                     child: Text(_busy ? 'Unlocking' : 'Unlock'),
                   ),
+                  if (widget.onFingerprint != null) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _useFingerprint,
+                      icon: const Icon(Icons.fingerprint),
+                      label: const Text('Use fingerprint'),
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   Text('Forgot it? Type your recovery key instead.',
                       style: Type.small.copyWith(color: p.quiet)),
@@ -200,7 +283,7 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
   }
 }
 
-enum EncryptionStep { turnOn, turnOff, change }
+enum EncryptionStep { turnOn, turnOff, change, fingerprint }
 
 /// Asks for the passphrase, does the work, and shows the recovery key.
 class EncryptionDialog extends StatefulWidget {
@@ -228,7 +311,8 @@ class _EncryptionDialogState extends State<EncryptionDialog> {
   (int, int)? _progress;
 
   bool get _asksOld => widget.step != EncryptionStep.turnOn;
-  bool get _asksNew => widget.step != EncryptionStep.turnOff;
+  bool get _asksNew =>
+      widget.step == EncryptionStep.turnOn || widget.step == EncryptionStep.change;
 
   @override
   void dispose() {
@@ -320,6 +404,12 @@ class _EncryptionDialogState extends State<EncryptionDialog> {
           'Change the passphrase',
           'You also get a new recovery key. The old one stops working.',
           'Change passphrase',
+        ),
+      EncryptionStep.fingerprint => (
+          'Unlock with fingerprint',
+          'Everyone whose fingerprint is set up on this phone can then open the notes. You still '
+              'type the passphrase every two weeks, so that you do not forget it.',
+          'Turn on',
         ),
     };
     final working = switch (_progress) {

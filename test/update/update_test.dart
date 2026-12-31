@@ -166,6 +166,33 @@ void main() {
       expect(pc.state, isNull);
     });
 
+    test('a check by hand asks at once, also if it is switched off', () async {
+      maker.release(dist, 3, files);
+      for (final on in [true, false]) {
+        asked.clear();
+        maker.release(dist, 3, files);
+        final pc = online(on ? 'on' : 'off');
+        if (!on) pc.web = null;
+        await pc.check(web);
+        expect(asked, hasLength(1));
+        expect(pc.state, isNull, reason: 'it is the newest');
+        await pc.ask();
+        expect(asked, hasLength(1), reason: 'the hour starts again, or nobody asks');
+        maker.release(dist, 4, files);
+        await pc.check(web);
+        expect(pc.state!.version, '0.4.0');
+        expect(File(await pc.fetch()).readAsBytesSync(), exe);
+        // No answer is not the same as no new version, and forgets nothing.
+        up = 0;
+        await expectLater(pc.check(web), throwsA(isA<VaultException>()));
+        expect(pc.state!.version, '0.4.0');
+        up = 1 << 30;
+        stranger.release(dist, 9, files);
+        await expectLater(pc.check(web), throwsA(isA<VaultException>()));
+        expect(pc.state!.version, '0.4.0');
+      }
+    });
+
     test('the same, an older or a foreign release is not offered', () async {
       for (final (from, build) in [(maker, 3), (maker, 2), (stranger, 9)]) {
         from.release(dist, build, files);

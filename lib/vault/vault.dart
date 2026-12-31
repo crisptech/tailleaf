@@ -398,6 +398,28 @@ class Vault {
 
   String? hashOf(String path) => _index.hashOf(path);
 
+  /// When the note at [path] was last changed, in milliseconds since 1970.
+  int? modifiedOf(String path) => _index.modifiedOf(path);
+
+  /// The same for all notes.
+  Map<String, int> modifiedTimes() =>
+      _index.stamps().map((path, stamp) => MapEntry(path, stamp.modified));
+
+  /// Gives the note at [path] another date. Its text stays as it is.
+  void setModified(String path, int modified) {
+    final now = _index.modifiedOf(path);
+    if (now == null || (now - modified).abs() < sameTime) return;
+    try {
+      files.setModified(path, DateTime.fromMillisecondsSinceEpoch(modified));
+      _index.setModified(path, files.stamp(path)!.modified);
+    } on FileSystemException {
+      // Only the order in the list.
+    }
+  }
+
+  /// Some systems keep only whole seconds.
+  static const sameTime = 2000;
+
   bool exists(String path) => files.exists(path);
 
   Uint8List read(String path) => files.read(path);

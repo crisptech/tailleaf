@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../design/theme.dart';
 import '../vault/note_index.dart';
+import 'dates.dart';
 import 'device.dart' as device;
 import 'notes_model.dart';
 import 'sync_dialog.dart';
@@ -109,10 +110,14 @@ class NoteListPane extends StatelessWidget {
                         initialData: model.sync?.state,
                         builder: (context, sync) => Text(
                           [
-                            switch (model.notes.length) {
+                            switch ((model.results?.length, model.notes.length)) {
                               _ when !model.ready => '',
-                              1 => '1 note',
-                              final n => '$n notes',
+                              (NoteIndex.mostFound, final n) =>
+                                'the best ${NoteIndex.mostFound} of $n notes',
+                              (final found?, 1) => '$found of 1 note',
+                              (final found?, final n) => '$found of $n notes',
+                              (_, 1) => '1 note',
+                              (_, final n) => '$n notes',
                             },
                             if (model.ready) ?SyncButton.words(sync.data),
                           ].join(', '),
@@ -279,6 +284,20 @@ class _NoteRowState extends State<_NoteRow> {
     if (delete ?? false) widget.onDelete();
   }
 
+  /// [text] with the words that a search found standing out.
+  static TextSpan _marked(NoteSummary note, String text, Palette p) {
+    if (note.found.isEmpty) return TextSpan(text: text);
+    final style = TextStyle(color: p.accent, fontWeight: FontWeight.w700);
+    var at = 0;
+    return TextSpan(children: [
+      for (final word in note.foundIn(text)) ...[
+        TextSpan(text: text.substring(at, word.start)),
+        TextSpan(text: text.substring(word.start, at = word.end), style: style),
+      ],
+      TextSpan(text: text.substring(at)),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
@@ -309,8 +328,8 @@ class _NoteRowState extends State<_NoteRow> {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        note.title,
+                      child: Text.rich(
+                        _marked(note, note.title, p),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Type.strong.copyWith(color: p.ink),
@@ -324,8 +343,8 @@ class _NoteRowState extends State<_NoteRow> {
                   ],
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  note.snippet.isEmpty ? 'No other text' : note.snippet,
+                Text.rich(
+                  _marked(note, note.snippet.isEmpty ? 'No other text' : note.snippet, p),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Type.small.copyWith(color: p.quiet),
@@ -337,25 +356,4 @@ class _NoteRowState extends State<_NoteRow> {
       ),
     );
   }
-}
-
-const _months = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', //
-];
-const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-
-/// The time for today, the day for this week, otherwise the date.
-String shortDate(BuildContext context, DateTime date, DateTime now) {
-  final days = DateTime.utc(now.year, now.month, now.day)
-      .difference(DateTime.utc(date.year, date.month, date.day))
-      .inDays;
-  if (days == 0) {
-    return MaterialLocalizations.of(context).formatTimeOfDay(
-      TimeOfDay.fromDateTime(date),
-      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
-    );
-  }
-  if (days > 0 && days < 7) return _days[date.weekday - 1];
-  final day = '${date.day} ${_months[date.month - 1]}';
-  return date.year == now.year ? day : '$day ${date.year}';
 }

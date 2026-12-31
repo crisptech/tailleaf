@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -7,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:tailleaf/app/app.dart';
 import 'package:tailleaf/app/device.dart' as device;
 import 'package:tailleaf/app/encryption.dart';
+import 'package:tailleaf/app/fingerprint.dart';
 import 'package:tailleaf/app/settings.dart';
 import 'package:tailleaf/editor/note_editor.dart';
 import 'package:tailleaf/vault/convert.dart';
@@ -26,6 +29,9 @@ class DirectEncryption implements Encryption {
   @override
   Future<String> change(Settings s, String secret, String passphrase) async =>
       Converter(s.place, loadSodium()).change(secret, passphrase);
+  @override
+  Future<KeptKey> key(Settings s, String secret) async =>
+      s.place.readKey()!.keep(loadSodium(), secret);
 }
 
 void main() {
@@ -49,13 +55,14 @@ void main() {
   });
 
   /// As the vault's isolate does it.
-  DirectStore open(Settings s, String? secret) {
+  DirectStore open(Settings s, String? secret, KeptKey? key) {
     final place = s.place, sodium = loadSodium();
     Converter(place, sodium).tidy();
     final file = place.readKey();
     if (file == null) return DirectStore(Vault(Directory(place.root), File(place.index)));
-    if (secret == null) throw const VaultLocked();
-    final keys = VaultKeys(sodium, file.unlock(sodium, secret));
+    if (secret == null && key == null) throw const VaultLocked();
+    final keys = VaultKeys(
+        sodium, key == null ? file.unlock(sodium, secret!) : file.unlockKept(sodium, key));
     return DirectStore(
         Vault(Directory(place.root), File(VaultPlace.sealed(place.index)), keys: keys));
   }
@@ -68,7 +75,7 @@ void main() {
     await tester.pumpWidget(TailleafApp(
       settings: settings,
       encryption: DirectEncryption(),
-      openStore: (s, secret) async => store = open(s, secret),
+      openStore: (s, secret, key) async => store = open(s, secret, key),
     ));
     await tester.pumpAndSettle();
   }
@@ -168,8 +175,14 @@ void main() {
     await start(tester);
     expect(find.text('Your notes are locked'), findsOneWidget);
     expect(find.text('Zanzibar'), findsNothing);
-    await unlock(tester, 'not the passphrase');
+    await tester.enterText(field('Passphrase'), 'not the passphrase');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
     expect(find.textContaining('That is not the passphrase'), findsOneWidget);
+    final typed = tester.widget<EditableText>(find.byType(EditableText));
+    expect(typed.focusNode.hasFocus, isTrue);
+    expect(typed.controller.selection, const TextSelection(baseOffset: 0, extentOffset: 18),
+        reason: 'the next key starts anew');
     await unlock(tester, passphrase);
     await tap(tester, find.text('Zanzibar').first);
 
@@ -216,5 +229,262 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Your notes are locked'), findsOneWidget);
     await close(tester);
+  });
+
+  group('a fingerprint', () {
+    const channel = 'tailleaf/device';
+
+    /// What the phone does with the next finger: a word is an error.
+    late String finger;
+    late bool known;
+    late int questions;
+    Uint8List? phoneKey;
+
+    setUp(() {
+      device.isMobile = true;
+      finger = 'right';
+      known = true;
+      questions = 0;
+      phoneKey = null;
+      Converter(settings.place, loadSodium()).turnOn(passphrase);
+      Future<Object?> answer(MethodCall call) async {
+        Uint8List turned(Object? bytes) =>
+            Uint8List.fromList([for (final b in bytes! as Uint8List) b ^ phoneKey![0]]);
+        void ask() {
+          questions++;
+          // The question covers the app, which is in front again only after the answer.
+          final binding = WidgetsBinding.instance;
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          Timer(const Duration(milliseconds: 50),
+              () => binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+          if (finger != 'right') throw PlatformException(code: finger);
+        }
+
+        switch (call.method) {
+          case 'fingerprint':
+            return known;
+          case 'fingerprintKeep':
+            ask();
+            phoneKey = Uint8List.fromList([0x5A + questions]);
+            return turned(call.arguments);
+          case 'fingerprintOpen':
+            if (phoneKey == null) throw PlatformException(code: 'gone');
+            ask();
+            return turned(call.arguments);
+          case 'fingerprintForget':
+            phoneKey = null;
+        }
+        return null;
+      }
+
+      // Not the mock for methods: as on a phone, what comes back cannot be written to.
+      const codec = StandardMethodCodec();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMessageHandler(channel, (message) async {
+        ByteData sent;
+        try {
+          sent = codec.encodeSuccessEnvelope(await answer(codec.decodeMethodCall(message)));
+        } on PlatformException catch (e) {
+          sent = codec.encodeErrorEnvelope(code: e.code);
+        }
+        return sent.asUnmodifiableView();
+      });
+    });
+    tearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler(channel, null));
+
+    const phone = Size(400, 1400);
+    final locked = find.text('Your notes are locked');
+    final use = find.text('Use fingerprint');
+
+    Future<void> openSettings(WidgetTester tester) =>
+        tap(tester, find.byTooltip('Settings'));
+
+    Future<void> turnOn(WidgetTester tester) async {
+      await openSettings(tester);
+      await tap(tester, find.byType(Switch).first);
+      await tester.enterText(field('Passphrase or recovery key'), passphrase);
+      await tap(tester, find.widgetWithText(FilledButton, 'Turn on'));
+    }
+
+    /// Ends the app and starts it again.
+    Future<void> again(WidgetTester tester) async {
+      await close(tester);
+      await start(tester, size: phone);
+    }
+
+    void typedAgo(Duration ago) {
+      final file = settings.fingerprintFile;
+      final values = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      values['typed'] = DateTime.now().subtract(ago).millisecondsSinceEpoch;
+      file.writeAsStringSync(jsonEncode(values));
+    }
+
+    testWidgets('opens the notes by itself, but not after locking by hand', (tester) async {
+      await start(tester, size: phone);
+      expect(use, findsNothing);
+      expect(questions, 0);
+      await unlock(tester, passphrase);
+      final key = settings.place.readKey()!.keep(loadSodium(), passphrase);
+      await turnOn(tester);
+      expect(find.byType(Dialog), findsNothing);
+      expect(questions, 1);
+      final saved = settings.fingerprintFile.readAsStringSync();
+      for (final secret in [passphrase, base64Encode(key.bytes)]) {
+        expect(saved, isNot(contains(secret)));
+      }
+
+      await again(tester);
+      expect(questions, 2);
+      expect(locked, findsNothing);
+      expect(find.text('Zanzibar'), findsWidgets);
+
+      await openSettings(tester);
+      await tap(tester, find.text('Lock now'));
+      expect(locked, findsOneWidget);
+      expect(questions, 2);
+      await tap(tester, use);
+      expect(find.text('Zanzibar'), findsWidgets);
+
+      // Switched off, nothing of it is left.
+      await openSettings(tester);
+      await tap(tester, find.byType(Switch).first);
+      expect(settings.fingerprintFile.existsSync(), isFalse);
+      expect(phoneKey, isNull);
+      await tap(tester, find.byTooltip('Back'));
+      await again(tester);
+      expect(locked, findsOneWidget);
+      expect(use, findsNothing);
+      expect(questions, 3);
+      await close(tester);
+    });
+
+    testWidgets('that does not work leaves the passphrase', (tester) async {
+      await start(tester, size: phone);
+      await unlock(tester, passphrase);
+      await turnOn(tester);
+      for (final (what, says) in [
+        ('cancelled', null),
+        ('blocked', 'Android has blocked the fingerprint for now'),
+        ('failed', 'Try it again'),
+        ('gone', 'have changed'),
+      ]) {
+        finger = what;
+        await again(tester);
+        expect(locked, findsOneWidget, reason: what);
+        if (says != null) expect(find.textContaining(says), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+        expect(tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue,
+            reason: 'typing goes into the field');
+        if (what == 'gone') {
+          expect(settings.fingerprintFile.existsSync(), isFalse);
+          expect(use, findsNothing);
+        } else {
+          expect(use, findsOneWidget);
+        }
+        await unlock(tester, passphrase);
+        expect(find.text('Zanzibar'), findsWidgets, reason: what);
+      }
+      await close(tester);
+    });
+
+    testWidgets('needs the passphrase every two weeks', (tester) async {
+      await start(tester, size: phone);
+      await unlock(tester, passphrase);
+      await turnOn(tester);
+      typedAgo(const Duration(days: 13));
+      await again(tester);
+      expect(locked, findsNothing);
+      for (final ago in const [Duration(days: 15), Duration(days: -3)]) {
+        typedAgo(ago);
+        await again(tester);
+        expect(locked, findsOneWidget);
+        expect(use, findsNothing);
+        final back = ago.isNegative;
+        expect(find.textContaining('two weeks'), back ? findsNothing : findsOneWidget);
+        expect(find.textContaining('was set back'), back ? findsOneWidget : findsNothing);
+        await unlock(tester, passphrase);
+        await again(tester);
+        expect(locked, findsNothing, reason: 'typed once, it works again');
+      }
+
+      // The two weeks can end while the lock screen is there.
+      await openSettings(tester);
+      await tap(tester, find.text('Lock now'));
+      typedAgo(const Duration(days: 15));
+      final before = questions;
+      await tap(tester, use);
+      expect(questions, before);
+      expect(use, findsNothing);
+      expect(find.textContaining('two weeks'), findsOneWidget);
+      await close(tester);
+    });
+
+    testWidgets('still opens them after a new passphrase, not after a new key', (tester) async {
+      const next = 'another long phrase';
+      await start(tester, size: phone);
+      await unlock(tester, passphrase);
+      await turnOn(tester);
+      await openSettings(tester);
+      await tap(tester, find.text('Change passphrase'));
+      await tester.enterText(field('Passphrase or recovery key'), passphrase);
+      await tester.enterText(field('New passphrase'), next);
+      await tester.enterText(field('Repeat the passphrase'), next);
+      await tap(tester, find.widgetWithText(FilledButton, 'Change passphrase'));
+      await tap(tester, find.text('I have saved it'));
+      await tap(tester, find.widgetWithText(FilledButton, 'Done'));
+      await again(tester);
+      expect(locked, findsNothing);
+      await close(tester);
+
+      // Behind the back of the app: other notes, another key.
+      Converter(settings.place, loadSodium())
+        ..turnOff(next)
+        ..turnOn(passphrase);
+      await start(tester, size: phone);
+      expect(locked, findsOneWidget);
+      expect(find.textContaining('no longer opens these notes'), findsOneWidget);
+      expect(settings.fingerprintFile.existsSync(), isFalse);
+      await unlock(tester, passphrase);
+      expect(find.text('Zanzibar'), findsWidgets);
+      await close(tester);
+    });
+
+    testWidgets('comes back with the app, and goes with the encryption', (tester) async {
+      await start(tester, size: phone);
+      await unlock(tester, passphrase);
+      await turnOn(tester);
+      void go(List<AppLifecycleState> states) =>
+          states.forEach(tester.binding.handleAppLifecycleStateChanged);
+      go(const [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+      await tester.pump(const Duration(minutes: 5, seconds: 1));
+      await tester.pumpAndSettle();
+      expect(questions, 1, reason: 'nobody is asked while the app is away');
+      go(const [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+      await tester.pumpAndSettle();
+      expect(questions, 2);
+      expect(find.text('Zanzibar'), findsWidgets);
+
+      await openSettings(tester);
+      await tap(tester, find.text('Turn off'));
+      await tester.enterText(field('Passphrase or recovery key'), passphrase);
+      await tap(tester, find.widgetWithText(FilledButton, 'Turn off encryption'));
+      expect(store.isSealed, isFalse);
+      expect(settings.fingerprintFile.existsSync(), isFalse);
+      expect(phoneKey, isNull);
+      await close(tester);
+    });
+
+    testWidgets('is not offered without one on the phone', (tester) async {
+      known = false;
+      await start(tester, size: phone);
+      await unlock(tester, passphrase);
+      await openSettings(tester);
+      expect(find.text('Lock now'), findsOneWidget);
+      expect(find.text('Unlock with fingerprint'), findsNothing);
+      expect(Fingerprint(settings).isOn, isFalse);
+      await close(tester);
+    });
   });
 }

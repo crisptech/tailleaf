@@ -8,6 +8,7 @@ import '../sync/pairing_code.dart';
 import '../sync/sync_state.dart';
 import '../vault/note_store.dart';
 import '../vault/vault.dart';
+import 'dates.dart';
 
 /// Opens the sync screen and shows in one look whether notes arrive.
 class SyncButton extends StatelessWidget {
@@ -86,6 +87,10 @@ class _SyncDialogState extends State<SyncDialog> {
   SyncState? _state;
   bool _entering = false;
   bool _busy = false;
+
+  /// While a code is tried, and after Cancel until that has ended.
+  bool _trying = false;
+  bool _cancelled = false;
   String? _error;
   String? _done;
 
@@ -121,20 +126,35 @@ class _SyncDialogState extends State<SyncDialog> {
     try {
       await work();
     } on VaultException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted && !_cancelled) setState(() => _error = e.message);
     }
     if (mounted) setState(() => _busy = false);
   }
 
-  void _enter() => _try(() async {
-        final name = await _sync.enterCode(_code.text);
-        if (!mounted) return;
-        setState(() {
-          _entering = false;
-          _done = 'Paired with $name.';
-        });
-        _code.clear();
-      });
+  Future<void> _enter() async {
+    _trying = true;
+    _cancelled = false;
+    await _try(_pair);
+    _trying = _cancelled = false;
+  }
+
+  void _stopEntering() {
+    if (_trying) {
+      _cancelled = true;
+      _sync.cancelEntering().ignore();
+    }
+    setState(() => _entering = false);
+  }
+
+  Future<void> _pair() async {
+    final name = await _sync.enterCode(_code.text);
+    if (!mounted) return;
+    setState(() {
+      _entering = false;
+      _done = 'Paired with $name.';
+    });
+    _code.clear();
+  }
 
   Future<void> _remove(DeviceState device) async {
     final sure = await showDialog<bool>(
@@ -235,7 +255,8 @@ class _SyncDialogState extends State<SyncDialog> {
           ),
         ),
         const SizedBox(height: 8),
-        Text('There: open Tailleaf, Sync, Enter a code. It works once, until $ends.', style: quiet),
+        Text('On the other device, open Sync and choose Enter a code. It works once, until $ends.',
+            style: quiet),
         const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerLeft,
@@ -276,7 +297,7 @@ class _SyncDialogState extends State<SyncDialog> {
             FilledButton(
                 onPressed: _busy ? null : _enter, child: Text(_busy ? 'Pairing' : 'Pair')),
             OutlinedButton(
-              onPressed: _busy ? null : () => setState(() => _entering = false),
+              onPressed: _stopEntering,
               child: const Text('Cancel'),
             ),
           ],
@@ -332,7 +353,7 @@ class _DeviceRow extends StatelessWidget {
     return switch (days) {
       0 => 'Last connected today at $time',
       1 => 'Last connected yesterday at $time',
-      _ => 'Last connected on ${MaterialLocalizations.of(context).formatMediumDate(seen)}',
+      _ => 'Last connected on ${dayAndMonth(context, seen, now)}',
     };
   }
 

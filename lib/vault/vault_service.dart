@@ -22,12 +22,14 @@ class VaultService implements NoteStore {
   }
 
   /// Throws [VaultLocked] if the notes are encrypted and there is no [secret], which
-  /// is the passphrase or the recovery key, and [WrongSecret] if it is wrong.
+  /// is the passphrase or the recovery key, and [WrongSecret] if it is wrong. [key]
+  /// opens them as well.
   static Future<VaultService> start({
     required String root,
     required String indexFile,
     String? keyCopy,
     String? secret,
+    KeptKey? key,
     SyncSetup? sync,
   }) async {
     final place =
@@ -36,7 +38,7 @@ class VaultService implements NoteStore {
     final replies = ReceivePort();
     final isolate = await Isolate.spawn(
       _main,
-      (place, secret, sync, ready.sendPort, replies.sendPort, Isolate.current.controlPort),
+      (place, secret, key, sync, ready.sendPort, replies.sendPort, Isolate.current.controlPort),
       debugName: 'vault',
     );
     final first = await ready.first;
@@ -92,6 +94,14 @@ class VaultService implements NoteStore {
   /// Returns the new recovery key.
   static Future<String> changePassphrase(VaultPlace place, String secret, String passphrase) =>
       _convert(place, null, _changing(secret, passphrase));
+
+  /// The key of the notes itself, if [secret] opens them.
+  static Future<KeptKey> keyOf(VaultPlace place, String secret) =>
+      _convert(place, null, _keeping(secret));
+
+  static KeptKey Function(Converter, Progress) _keeping(String secret) => (converter, _) =>
+      (converter.place.readKey() ?? (throw const VaultException('The notes are not encrypted.')))
+          .keep(converter.sodium, secret);
 
   static String Function(Converter, Progress) _encrypting(String passphrase) =>
       (converter, report) => converter.turnOn(passphrase, onProgress: report);
@@ -214,7 +224,7 @@ class VaultService implements NoteStore {
   }
 
   /// The vault at [place], or a [VaultException].
-  static Vault _openVault(VaultPlace place, String? secret) {
+  static Vault _openVault(VaultPlace place, String? secret, KeptKey? key) {
     final root = Directory(place.root), index = File(place.index);
     // Loading the encryption costs start time, so plain notes do without.
     if (!place.isTouchedByEncryption) return Vault(root, index);
@@ -222,8 +232,8 @@ class VaultService implements NoteStore {
     final converter = Converter(place, sodium)..tidy();
     final file = place.readKey();
     if (file == null) return Vault(root, index);
-    if (secret == null) throw const VaultLocked();
-    final data = file.unlock(sodium, secret);
+    if (secret == null && key == null) throw const VaultLocked();
+    final data = key == null ? file.unlock(sodium, secret!) : file.unlockKept(sodium, key);
     final keys = VaultKeys(sodium, data);
     data.dispose();
     if (file.isClearing) converter.finishTurningOn(keys);
@@ -233,12 +243,12 @@ class VaultService implements NoteStore {
   }
 
   static void _main(
-      (VaultPlace, String?, SyncSetup?, SendPort, SendPort, SendPort) setup) {
-    final (place, secret, sync, ready, replies, owner) = setup;
+      (VaultPlace, String?, KeptKey?, SyncSetup?, SendPort, SendPort, SendPort) setup) {
+    final (place, secret, key, sync, ready, replies, owner) = setup;
     final root = place.root;
     final Vault vault;
     try {
-      vault = _openVault(place, secret);
+      vault = _openVault(place, secret, key);
     } on VaultException catch (e) {
       ready.send(e);
       return;
@@ -379,10 +389,13 @@ class _Sync implements SyncControl {
   static void Function(SyncEngine) _look(String? folder) =>
       (engine) => engine.updater?.folder = folder;
   static void Function(SyncEngine) _ask(String? web) => (engine) => engine.updater?.web = web;
+  static Future<void> Function(SyncEngine) _check(String web) =>
+      (engine) async => engine.updater?.check(web);
   static Future<void> _open(SyncEngine engine) => engine.openPairing();
   static void _close(SyncEngine engine) => engine.closePairing();
   static void _show(SyncEngine engine) => engine.showCode();
   static void _hide(SyncEngine engine) => engine.hideCode();
+  static void _stopEntering(SyncEngine engine) => engine.cancelEntering();
   static void _wake(SyncEngine engine) => engine.wake();
   static void _sleep(SyncEngine engine) => engine.sleep();
 
@@ -397,6 +410,8 @@ class _Sync implements SyncControl {
   @override
   Future<String> enterCode(String code) => _service._call(_enter(code));
   @override
+  Future<void> cancelEntering() => _service._call(_stopEntering);
+  @override
   Future<void> removeDevice(String id) => _service._call(_remove(id));
   @override
   Future<String> fetchUpdate() => _service._call(_fetch);
@@ -404,6 +419,8 @@ class _Sync implements SyncControl {
   Future<void> setUpdateFolder(String? folder) => _service._call(_look(folder));
   @override
   Future<void> setUpdateWeb(String? web) => _service._call(_ask(web));
+  @override
+  Future<void> checkForUpdate(String web) => _service._call(_check(web));
   @override
   Future<void> wake() => _service._call(_wake);
   @override

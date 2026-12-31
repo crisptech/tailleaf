@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0 (2026-12-31)
+
+- Encrypted notes open with your fingerprint on the phone. Switch it on in **Settings, Unlock with fingerprint**. It
+  needs Android 9 or later. The passphrase is still asked for every two weeks, and after another fingerprint was
+  added to the phone. It is never stored.
+- **Settings, Check now** looks for a new version at once, on Windows and Android. It also works with **Update by
+  itself** switched off.
+- After a wrong passphrase you can type again at once. Before, the keyboard closed.
+- Fixed: after pairing, every note showed the time of pairing as its date on the other device, so the list there
+  was not sorted by date. Notes now keep their dates. Dates that are already wrong are put right once, when both
+  devices have this version. In a test, 12 of 12 dates were wrong before and 0 after.
+- Search marks the words it found, starts the excerpt near them, and says how many notes it found.
+- **Cancel** works while a pairing code is being tried. Before, a wrong code kept you waiting for about 16 s.
+- On a phone the settings fill the screen and have a Back button.
+- Switches that are off are easier to see (contrast 6.8:1, was 1.3:1), and dialogs in the dark theme have an edge.
+- Lines in the note list are set apart. Dates follow the order of your country, such as Nov 14 or 14 Nov.
+- If the clock of the phone was set back, the lock screen says so instead of "two weeks".
+
 ## 0.5.1 (2026-12-29)
 
 - Fixed: sync stopped without a word when Tailleaf on the computer had to use another network port than before,

@@ -11,6 +11,7 @@ class NoteSummary {
     required this.title,
     required this.snippet,
     required this.modified,
+    this.found = const {},
   });
 
   /// Relative to the vault, with forward slashes on every platform.
@@ -18,7 +19,16 @@ class NoteSummary {
   final String title;
   final String snippet;
   final DateTime modified;
+
+  /// The words a search found, the way they are written in this note.
+  final Set<String> found;
+
+  /// Where the [found] words are in [text].
+  Iterable<RegExpMatch> foundIn(String text) =>
+      found.isEmpty ? const [] : _word.allMatches(text).where((m) => found.contains(m[0]));
 }
+
+final _word = RegExp(r'[\p{L}\p{N}\p{M}\p{Co}]+', unicode: true);
 
 /// A deleted note that is still in the trash folder.
 class TrashedNote {
@@ -73,7 +83,7 @@ class NoteIndex {
     }
   }
 
-  static const _version = 2;
+  static const _version = 3;
 
   final Database _db;
 
@@ -190,6 +200,15 @@ class NoteIndex {
     return rows.isEmpty ? null : rows.first['hash'] as String;
   }
 
+  /// When the note was last changed, in milliseconds since 1970.
+  int? modifiedOf(String path) => _db
+      .select('SELECT modified FROM notes WHERE path = ?', [path])
+      .map((row) => row['modified'] as int)
+      .firstOrNull;
+
+  void setModified(String path, int modified) =>
+      _db.execute('UPDATE notes SET modified = ? WHERE path = ?', [modified, path]);
+
   /// Whatever the capitals.
   bool has(String path) => _has.select([path]).isNotEmpty;
 
@@ -228,35 +247,65 @@ class NoteIndex {
           _summary(row),
       ];
 
+  /// How many notes [search] returns at most.
+  static const mostFound = 200;
+
   /// Notes that hold every word of [query], best match first. The last letters
   /// of a word may be missing, so results appear while typing.
-  List<NoteSummary> search(String query, {int limit = 200}) {
+  List<NoteSummary> search(String query, {int limit = mostFound}) {
     final words = [
       for (final match in _word.allMatches(query)) '"${match[0]}"*',
     ];
     if (words.isEmpty) return const [];
     return [
       for (final row in _db.select(
-        "SELECT n.path, n.title, n.modified, "
-        "snippet(text, 1, '', '', ' … ', 18) AS snippet "
+        'SELECT n.path, n.title, n.modified, highlight(text, 0, char(1), char(2)) AS marked, '
+        "snippet(text, 1, char(1), char(2), ' … ', 18) AS snippet "
         'FROM text JOIN notes n ON n.id = text.rowid '
         'WHERE text MATCH ? ORDER BY bm25(text, 8.0, 1.0), n.modified DESC LIMIT ?',
         [words.join(' '), limit],
       ))
-        NoteSummary(
-          path: row['path'] as String,
-          title: row['title'] as String,
-          snippet: (row['snippet'] as String)
-              .split('\n')
-              .map(plainLine)
-              .where((line) => line.isNotEmpty)
-              .join(' ')
-              .replaceAll(_spaces, ' '),
-          modified: DateTime.fromMillisecondsSinceEpoch(row['modified'] as int),
-        ),
+        _result(row),
     ];
   }
 
-  static final _word = RegExp(r'[\p{L}\p{N}\p{M}\p{Co}]+', unicode: true);
   static final _spaces = RegExp(r'\s+');
+
+  /// What the search puts around a word that it found.
+  static final _marked = RegExp('\x01([^\x02]*)\x02');
+  static final _marks = RegExp('[\x01\x02]');
+
+  static NoteSummary _result(Row row) {
+    final title = row['title'] as String, snippet = row['snippet'] as String;
+    final found = {
+      for (final text in [row['marked'] as String, snippet])
+        for (final match in _marked.allMatches(text))
+          for (final word in _word.allMatches(match[1]!)) word[0]!,
+    };
+    final lines = [
+      for (final line in snippet.replaceAll(_marks, '').split('\n').map(plainLine))
+        if (line.isNotEmpty) line,
+    ];
+    // It stands above the excerpt already.
+    if (lines.length > 1 && lines.first == title) lines.removeAt(0);
+    final note = NoteSummary(
+      path: row['path'] as String,
+      title: title,
+      snippet: lines.fold('', joinLines).replaceAll(_spaces, ' ').trim(),
+      modified: DateTime.fromMillisecondsSinceEpoch(row['modified'] as int),
+      found: found,
+    );
+    // The row is short, so the word has to be near its start.
+    final first = note.foundIn(note.snippet).firstOrNull?.start ?? 0;
+    if (first <= 24) return note;
+    final from =
+        _word.allMatches(note.snippet).firstWhere((word) => word.start >= first - 16).start;
+    return NoteSummary(
+      path: note.path,
+      title: title,
+      snippet: '\u2026 ${note.snippet.substring(from)}',
+      modified: note.modified,
+      found: found,
+    );
+  }
 }

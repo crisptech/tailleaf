@@ -81,6 +81,33 @@ Future<String?> install(String file, AfterInstall after) async {
   }
 }
 
+/// Whether this phone can keep a key behind a fingerprint, and knows one.
+Future<bool> canUseFingerprint() async {
+  if (!isMobile) return false;
+  try {
+    return await _channel.invokeMethod<bool>('fingerprint') ?? false;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
+  }
+}
+
+/// Asks for a finger and returns [secret] encrypted with a new key that only opens
+/// for a fingerprint. Throws a [PlatformException], its code says why.
+Future<Uint8List> keepBehindFingerprint(Uint8List secret) async =>
+    (await _channel.invokeMethod<Uint8List>('fingerprintKeep', secret))!;
+
+/// Asks for a finger and returns what was given to [keepBehindFingerprint], in a list
+/// that can be cleared.
+Future<Uint8List> openWithFingerprint(Uint8List kept) async =>
+    Uint8List.fromList((await _channel.invokeMethod<Uint8List>('fingerprintOpen', kept))!);
+
+/// Throws that key away.
+Future<void> forgetFingerprintKey() async {
+  if (isMobile) await _channel.invokeMethod<void>('fingerprintForget').catchError((_) {});
+}
+
 /// Whether the drive that holds [folder] is encrypted. Null if Windows does not say.
 Future<bool?> isEncrypted(String folder) async {
   if (!Platform.isWindows) return null;

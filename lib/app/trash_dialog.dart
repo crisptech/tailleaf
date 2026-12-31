@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../design/theme.dart';
 import '../vault/note_index.dart';
 import '../vault/vault.dart';
-import 'note_list.dart';
+import 'dates.dart';
 import 'notes_model.dart';
 
 /// The deleted notes, each with a button that puts it back.
@@ -130,7 +130,7 @@ class _TrashDialogState extends State<TrashDialog> {
               padding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
               child: Align(
                 alignment: Alignment.centerRight,
-                child: FilledButton(
+                child: TextButton(
                   onPressed: () => Navigator.of(context).pop(),
                   child: const Text('Done'),
                 ),

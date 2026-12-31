@@ -3,7 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../design/theme.dart';
 import '../sync/sync_state.dart';
 import '../update/update_state.dart';
+import '../update/version.dart';
 import '../vault/note_store.dart';
+import '../vault/vault.dart' show VaultException;
+import 'device.dart' as device;
 
 /// Fetches and installs the new version. Returns why that did not work. If it
 /// works, the app ends.
@@ -89,6 +92,72 @@ class _UpdateBarState extends State<UpdateBar> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Which version this is, with the button to look for a new one now. If there is
+/// one, [UpdateBar] takes its place.
+class UpdateCheck extends StatefulWidget {
+  const UpdateCheck({super.key, required this.sync});
+
+  final SyncControl sync;
+
+  @override
+  State<UpdateCheck> createState() => _UpdateCheckState();
+}
+
+class _UpdateCheckState extends State<UpdateCheck> {
+  bool _busy = false;
+  bool _checked = false;
+  String? _problem;
+
+  Future<void> _check(String web) async {
+    setState(() {
+      _busy = true;
+      _checked = false;
+      _problem = null;
+    });
+    String? problem;
+    try {
+      await widget.sync.checkForUpdate(web);
+    } on VaultException catch (e) {
+      problem = e.message;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _checked = problem == null;
+      _problem = problem;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    final web = device.updateWeb;
+    return Row(
+      children: [
+        Expanded(
+          child: Semantics(
+            liveRegion: _checked || _problem != null,
+            child: Text(
+              _problem ??
+                  (_checked
+                      ? 'Version $appVersion is the newest one.'
+                      : 'You have version $appVersion.'),
+              style: Type.small.copyWith(color: _problem == null ? p.quiet : p.warning),
+            ),
+          ),
+        ),
+        if (web != null) ...[
+          const SizedBox(width: 8),
+          OutlinedButton(
+            onPressed: _busy ? null : () => _check(web),
+            child: Text(_busy ? 'Checking' : 'Check now'),
+          ),
+        ],
+      ],
     );
   }
 }

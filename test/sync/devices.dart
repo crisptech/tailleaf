@@ -36,6 +36,9 @@ class Dev {
   late Replica replica;
   final sessions = <String, PeerSession>{};
 
+  /// Versions before 0.6.0 say nothing about dates.
+  bool isOld = false;
+
   void start() {
     final root = Directory(p.join(home.path, 'notes'));
     if (sealedTests) VaultPlace(root: root.path, index: '').sealedFolder.createSync(recursive: true);
@@ -68,7 +71,11 @@ class Wire {
           me.replica,
           other.asDevice,
           joins: me.book.me.compareTo(other.book.me) < 0,
-          send: out.add,
+          send: (message) {
+            if (me.isOld && message.values['t'] == 'dates') return;
+            if (me.isOld) message.values.remove('dates');
+            out.add(message);
+          },
           waits: () => me.sessions.keys.any((id) => id.compareTo(me.book.me) < 0),
         );
     a.sessions[b.book.me] = session(a, b, toB)..start();

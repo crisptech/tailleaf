@@ -49,6 +49,97 @@ void main() {
     expect(utf8.decode(a.vault.read('.trash/Three.md')), 'three', reason: 'can be got back');
   });
 
+  /// Writes a note that was last changed on [day].
+  void old(Dev d, String path, DateTime day) {
+    d.vault.files.write(path, utf8.encode('$path of $day'));
+    d.vault.files.setModified(path, day);
+    d.vault.refresh();
+    d.replica.scan();
+  }
+
+  Map<String, DateTime> dates(Dev d) => {for (final n in d.vault.list()) n.path: n.modified};
+
+  final days = {
+    'New.md': DateTime(2026, 11, 14, 9, 30),
+    'Middle.md': DateTime(2026, 3, 2),
+    'A old.md': DateTime(2025, 8, 2),
+  };
+
+  test('notes keep their dates on the other device', () async {
+    final a = device('PC'), b = device('Phone');
+    days.forEach((path, day) => old(a, path, day));
+    old(b, 'From the phone.md', DateTime(2024));
+    await sync(a, b);
+    final all = {...days, 'From the phone.md': DateTime(2024)};
+    expect(dates(a), all);
+    expect(dates(b), all);
+    expect(dates(b).keys, all.keys, reason: 'the same order');
+
+    // A note that was changed or got another name while the app was closed.
+    a.vault.files.move('Middle.md', 'Centre.md');
+    old(a, 'New.md', DateTime(2026, 12));
+    a.vault.refresh();
+    a.replica.scan();
+    await sync(a, b);
+    expect(dates(b), {
+      'New.md': DateTime(2026, 12),
+      'Centre.md': DateTime(2026, 3, 2),
+      'A old.md': DateTime(2025, 8, 2),
+      'From the phone.md': DateTime(2024),
+    });
+    expect(dates(b), dates(a));
+  });
+
+  for (final first in ['PC', 'Phone', 'both']) {
+    test('wrong dates from earlier versions are put right ($first updated first)', () async {
+      final a = device('PC'), b = device('Phone');
+      days.forEach((path, day) => old(a, path, day));
+      await sync(a, b);
+      // What 0.5.1 did: the time of pairing for every note.
+      final pairing = DateTime(2026, 12, 28, 12);
+      for (final d in [a, b]) {
+        for (final v in d.book.all()) {
+          d.book.put(v.change(modified: pairing.millisecondsSinceEpoch));
+        }
+        d.book.forgetDates();
+      }
+      for (final path in days.keys) {
+        b.vault.files.setModified(path, pairing);
+      }
+      write(b, 'Later.md', 'written after pairing');
+      final later = dates(b)['Later.md'];
+      for (final d in [a, b]) {
+        d
+          ..stop()
+          ..start()
+          ..isOld = first != 'both' && d.name != first;
+      }
+      expect(dates(b)['New.md'], pairing);
+      await sync(a, b);
+      if (first != 'both') {
+        expect(dates(b)['New.md'], pairing, reason: 'an old version cannot do it');
+        for (final d in [a, b]) {
+          d
+            ..stop()
+            ..start()
+            ..isOld = false;
+        }
+        await sync(a, b);
+      }
+      for (final d in [a, b]) {
+        expect(dates(d)..remove('Later.md'), days);
+        expect(d.files(), hasLength(4));
+      }
+      expect(dates(b)['Later.md'], later);
+      expectSame([a, b]);
+
+      // Only once.
+      Wire.log.clear();
+      await sync(a, b);
+      expect(Wire.log.where((line) => line.contains('t: dates')), isEmpty);
+    });
+  }
+
   test('edits on both sides are joined, also a second time', () async {
     final a = device('PC'), b = device('Phone');
     write(a, 'List.md', '- milk\n- eggs');

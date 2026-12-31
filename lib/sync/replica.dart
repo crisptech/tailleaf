@@ -24,6 +24,7 @@ class Replica {
     // count as deleting every note on the other devices as well.
     if (known > 5 && vault.hashes().isEmpty) book.forgetNotes();
     scan(everything: true);
+    _mendDates();
   }
 
   /// Larger files are left out.
@@ -34,6 +35,44 @@ class Replica {
   final Announce announce;
 
   int _now() => DateTime.now().millisecondsSinceEpoch;
+
+  /// Versions before 0.6.0 took the moment sync first saw a note for its date. The
+  /// file knows better: it cannot have been changed later than its own date says.
+  void _mendDates() {
+    final times = vault.modifiedTimes();
+    final wrong = [
+      for (final v in book.all())
+        if (times[v.path] case final time?
+            when !v.deleted && v.modified - time >= Vault.sameTime)
+          v.change(modified: time),
+    ];
+    if (wrong.isNotEmpty) book.transaction(() => wrong.forEach(book.put));
+  }
+
+  /// The date of every note, for a device that may have wrong ones.
+  List<List<Object>> dates() => [
+        for (final v in book.all())
+          if (!v.deleted) [v.id, v.hash.substring(0, 8), v.modified],
+      ];
+
+  /// Takes over [theirs] where they are older for the same text. Wrong dates are always
+  /// too late, never too early. Returns whether any was.
+  bool takeDates(List<List<Object?>> theirs) {
+    final older = <NoteVersion>[];
+    for (final [id, hash, modified] in theirs) {
+      final v = book.note(id! as String);
+      if (v == null || v.deleted || !v.hash.startsWith(hash! as String)) continue;
+      if (v.modified - (modified! as int) >= Vault.sameTime) {
+        older.add(v.change(modified: modified as int));
+      }
+    }
+    if (older.isEmpty) return false;
+    book.transaction(() => older.forEach(book.put));
+    for (final v in older) {
+      if (vault.hashOf(v.path) == v.hash) vault.setModified(v.path, v.modified);
+    }
+    return true;
+  }
 
   void _store(NoteVersion version, {String? from}) {
     book.put(version);
@@ -79,7 +118,10 @@ class Replica {
     final done = <NoteVersion>[];
     book.transaction(() {
       void store(NoteVersion v) {
-        final next = v.change(clock: v.clock.next(book.me), modified: _now());
+        // The date of the file, which may be much older than this moment.
+        final now = _now(), file = v.deleted ? null : vault.modifiedOf(v.path);
+        final next = v.change(
+            clock: v.clock.next(book.me), modified: file == null || file > now ? now : file);
         book.put(next);
         if (next.deleted) book.removeBases(next.id);
         done.add(next);
@@ -205,7 +247,10 @@ class Replica {
     final same = local.sameAs(remote);
     if (local.clock.covers(remote.clock) && (same || local.clock != remote.clock)) return;
     if (same) {
-      return _store(local.change(clock: local.clock.join(remote.clock)), from: device.id);
+      final modified = remote.modified < local.modified ? remote.modified : local.modified;
+      if (!local.deleted) vault.setModified(local.path, modified);
+      return _store(local.change(clock: local.clock.join(remote.clock), modified: modified),
+          from: device.id);
     }
     if (remote.clock.covers(local.clock) && local.clock != remote.clock) {
       if (!remote.deleted) return _place(local, remote, bytes!, device, from: device.id);
@@ -311,6 +356,8 @@ class Replica {
     }
     if (vault.hashOf(next.path) != next.hash) {
       vault.put(next.path, bytes, DateTime.fromMillisecondsSinceEpoch(next.modified));
+    } else {
+      vault.setModified(next.path, next.modified);
     }
     vault.writers[next.path] = 'on ${device.name}';
     _store(next, from: identical(next, version) ? from : null);

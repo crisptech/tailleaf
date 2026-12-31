@@ -32,8 +32,17 @@ class FakeSync implements SyncControl {
   Future<String> enterCode(String code) async {
     calls.add(code);
     if (refuse != null) throw VaultException(refuse!);
+    if (slow != null) return slow!.future;
     put(const SyncState(devices: [phone]));
     return 'Phone';
+  }
+
+  /// Holds the answer back, like a device that is not there.
+  Completer<String>? slow;
+  @override
+  Future<void> cancelEntering() async {
+    calls.add('cancel');
+    slow!.completeError(const VaultException('Pairing was cancelled.'));
   }
 
   @override
@@ -53,6 +62,16 @@ class FakeSync implements SyncControl {
   Future<void> setUpdateFolder(String? folder) async => calls.add('folder $folder');
   @override
   Future<void> setUpdateWeb(String? web) async => calls.add('web $web');
+  /// What a check finds.
+  SyncState? found;
+  @override
+  Future<void> checkForUpdate(String web) async {
+    calls.add('check');
+    await Future<void>.delayed(const Duration(seconds: 1));
+    if (refuse != null) throw VaultException(refuse!);
+    if (found != null) put(found!);
+  }
+
   @override
   Future<void> wake() async => calls.add('wake');
   @override
@@ -112,6 +131,32 @@ void main() {
       expect(sync.calls.last, 'close', reason: 'nothing stays open');
     });
   }
+
+  testWidgets('Cancel works while a code is tried', (tester) async {
+    await start(tester, const Size(400, 700));
+    await tester.tap(find.text('Enter a code'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'abcdefghjkmn');
+    sync.slow = Completer();
+    await tester.tap(find.text('Pair'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Pairing'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(sync.calls.last, 'cancel');
+    expect(find.text('Pairing was cancelled.'), findsNothing, reason: 'that is no error');
+    expect(find.byType(TextField), findsNothing);
+
+    // The next try shows its error again.
+    sync
+      ..slow = null
+      ..refuse = 'That code is not right.';
+    await tester.tap(find.text('Enter a code'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pair'));
+    await tester.pumpAndSettle();
+    expect(find.text('That code is not right.'), findsOneWidget);
+  });
 
   testWidgets('says what to do without Tailscale', (tester) async {
     await start(tester, const Size(400, 700));

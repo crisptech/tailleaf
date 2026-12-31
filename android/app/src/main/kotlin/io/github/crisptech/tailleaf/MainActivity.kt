@@ -61,10 +61,26 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 } else if (call.method == "install") {
                     AppUpdate.ask(this, File(call.arguments as String)) { result.success(it) }
+                } else if (call.method == "fingerprint") {
+                    result.success(Fingerprint.isReady(this))
+                } else if (call.method == "fingerprintKeep") {
+                    Fingerprint.keep(this, call.arguments as ByteArray, answer(result))
+                } else if (call.method == "fingerprintOpen") {
+                    Fingerprint.open(this, call.arguments as ByteArray, answer(result))
+                } else if (call.method == "fingerprintForget") {
+                    Fingerprint.forget()
+                    result.success(null)
+                } else if (call.method == "fingerprintCancel") {
+                    Fingerprint.cancel()
+                    result.success(null)
                 } else {
                     result.notImplemented()
                 }
             }
+    }
+
+    private fun answer(result: MethodChannel.Result) = Fingerprint.Answer { bytes, why ->
+        if (bytes != null) result.success(bytes) else result.error(why ?: Fingerprint.FAILED, null, null)
     }
 
     @Deprecated("Flutter's activity has no newer way")

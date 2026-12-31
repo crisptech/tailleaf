@@ -75,7 +75,7 @@ class SyncBook {
 
   /// Takes over everything from [other], for a book that is still empty.
   void copyFrom(SyncBook other) => transaction(() {
-        for (final table in ['me', 'devices', 'notes', 'bases']) {
+        for (final table in ['me', 'devices', 'notes', 'bases', 'dated']) {
           _db.execute('DELETE FROM $table');
           final rows = other._db.select('SELECT * FROM $table');
           if (rows.isEmpty) continue;
@@ -111,6 +111,7 @@ class SyncBook {
           hash TEXT NOT NULL, clock TEXT NOT NULL, bytes BLOB NOT NULL,
           PRIMARY KEY (note, device, sure)
         );
+        CREATE TABLE IF NOT EXISTS dated (device TEXT PRIMARY KEY);
       ''');
       final rows = db.select('SELECT id FROM me');
       final me = rows.isEmpty ? randomId() : rows.first['id'] as String;
@@ -239,6 +240,16 @@ class SyncBook {
 
   void removeBases(String note) => _db.execute('DELETE FROM bases WHERE note = ?', [note]);
 
+  // Versions before 0.6.0 gave notes the time of pairing as their date. Two devices
+  // compare the dates once to put that right.
+
+  bool isDated(String device) =>
+      _db.select('SELECT 1 FROM dated WHERE device = ?', [device]).isNotEmpty;
+
+  void setDated(String device) => _db.execute('INSERT OR IGNORE INTO dated VALUES (?)', [device]);
+
+  void forgetDates() => _db.execute('DELETE FROM dated');
+
   // ----------------------------------------------------------------- devices
 
   List<Device> devices() => [
@@ -265,5 +276,6 @@ class SyncBook {
 
   void removeDevice(String id) => _db
     ..execute('DELETE FROM devices WHERE id = ?', [id])
-    ..execute('DELETE FROM bases WHERE device = ?', [id]);
+    ..execute('DELETE FROM bases WHERE device = ?', [id])
+    ..execute('DELETE FROM dated WHERE device = ?', [id]);
 }

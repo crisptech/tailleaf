@@ -60,6 +60,9 @@ class Palette extends ThemeExtension<Palette> {
   final Color hover;
   final Color selected;
   final Color line;
+
+  /// Around what lies above the page.
+  Color get edge => Color.lerp(line, quiet, 0.35)!;
   final Color ink;
   final Color quiet;
   final Color accent;
@@ -153,10 +156,20 @@ ThemeData themeFor(Brightness brightness) {
           .copyWith(side: ring(p.accent)),
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: p.page,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(10))),
+      // A shadow does not show on a dark page, so there they are lighter and have an edge.
+      backgroundColor: dark ? p.side : p.page,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.all(Radius.circular(10)),
+        side: dark ? BorderSide(color: p.edge) : BorderSide.none,
+      ),
     ),
-    popupMenuTheme: PopupMenuThemeData(color: p.page, shape: corner),
+    popupMenuTheme: PopupMenuThemeData(color: dark ? p.field : p.page, shape: corner),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected) ? p.onAccent : p.quiet),
+      trackOutlineColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected) ? Colors.transparent : p.quiet),
+    ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       backgroundColor: p.ink,

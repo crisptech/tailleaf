@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:path/path.dart' as p;
 import 'package:sodium/sodium_sumo.dart';
 
@@ -16,6 +17,16 @@ class VaultLocked extends VaultException {
 class WrongSecret extends VaultException {
   const WrongSecret()
       : super('That is not the passphrase, and not the recovery key of these notes.');
+}
+
+/// The key of the notes itself, for a phone that keeps it behind a fingerprint.
+class KeptKey {
+  const KeptKey(this.bytes, this.file);
+
+  final Uint8List bytes;
+
+  /// The [KeyFile.id] it belongs to. With another one it opens nothing.
+  final String file;
 }
 
 /// On the devices this app is for, it is there at once.
@@ -114,6 +125,28 @@ class KeyFile {
     final values = {..._values}..remove('clearing');
     if (value) values['clearing'] = true;
     return KeyFile._(values);
+  }
+
+  /// Another one after each change of the passphrase.
+  String get id =>
+      sha256.convert(utf8.encode('${_values['passphrase']} ${_values['recovery']}')).toString();
+
+  /// The key of the notes, to be kept somewhere safe. [secret] as for [unlock].
+  KeptKey keep(SodiumSumo sodium, String secret) {
+    final data = unlock(sodium, secret);
+    try {
+      return KeptKey(data.extractBytes(), id);
+    } finally {
+      data.dispose();
+    }
+  }
+
+  /// The other way round. Clears [kept].
+  SecureKey unlockKept(SodiumSumo sodium, KeptKey kept) {
+    if (kept.file != id || kept.bytes.length != 32) throw const WrongSecret();
+    final data = SecureKey.fromList(sodium, kept.bytes);
+    kept.bytes.fillRange(0, kept.bytes.length, 0);
+    return data;
   }
 
   /// Locks [data] with [passphrase] and with a new recovery key.

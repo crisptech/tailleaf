@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:tailleaf/app/app.dart';
 import 'package:tailleaf/app/device.dart' as device;
+import 'package:tailleaf/app/dates.dart';
 import 'package:tailleaf/app/note_list.dart';
 import 'package:tailleaf/app/settings.dart';
 import 'package:tailleaf/app/update_bar.dart';
@@ -16,6 +17,7 @@ import 'package:tailleaf/design/theme.dart';
 import 'package:tailleaf/editor/note_editor.dart';
 import 'package:tailleaf/sync/sync_state.dart';
 import 'package:tailleaf/update/update_state.dart';
+import 'package:tailleaf/update/version.dart';
 import 'package:tailleaf/vault/vault.dart';
 
 import 'direct_store.dart';
@@ -52,7 +54,7 @@ void main() {
     await tester.pumpWidget(TailleafApp(
       settings: settings,
       install: install ?? (_, _) async => fail('nothing to install'),
-      openStore: (_, _) async =>
+      openStore: (_, _, _) async =>
           store = DirectStore(Vault(root, File(p.join(temp.path, 'index.db'))))..sync = sync,
     ));
     await tester.pumpAndSettle();
@@ -299,6 +301,46 @@ void main() {
       expect(installed, hasLength(1));
       await close(tester);
     });
+
+    for (final phone in [false, true]) {
+      testWidgets('can be looked for by hand, ${phone ? 'on a phone' : 'on a computer'}', (tester) async {
+        device.isMobile = phone;
+        settings.autoUpdate = false;
+        await begin(tester);
+        await tester.tap(find.byTooltip('Settings'));
+        await tester.pumpAndSettle();
+        final button = find.widgetWithText(OutlinedButton, 'Check now');
+        Future<void> check() async {
+          await tester.ensureVisible(button);
+          await tester.pumpAndSettle();
+          await tester.tap(button);
+          await tester.pump();
+          expect(find.text('Checking'), findsOneWidget);
+          await tester.pump(const Duration(seconds: 1));
+          await tester.pump();
+        }
+
+        expect(find.text('You have version $appVersion.'), findsOneWidget);
+        await check();
+        expect(find.text('Version $appVersion is the newest one.'), findsOneWidget);
+        sync.refuse = 'GitHub did not answer.';
+        await check();
+        expect(find.text('GitHub did not answer.'), findsOneWidget);
+        expect(find.textContaining('newest'), findsNothing);
+        sync
+          ..refuse = null
+          ..found = newer;
+        await check();
+        expect(find.text('Version 0.9.0 is ready'), findsWidgets);
+        expect(button, findsNothing);
+        expect(sync.calls.where((c) => c != 'wake'), ['check', 'check', 'check'],
+            reason: 'switched off, nothing is fetched without the button');
+        await tester.tap(find.widgetWithText(FilledButton, 'Update').last);
+        await tester.pumpAndSettle();
+        expect(installed, [('new.exe', device.AfterInstall.show)]);
+        await close(tester);
+      });
+    }
 
     testWidgets('has a switch in the settings', (tester) async {
       await begin(tester);
@@ -592,6 +634,84 @@ void main() {
     for (final bad in ['file:///C:/x.exe', 'C:\\x.exe', '\\\\host\\x', 'javascript:x', 'ms-settings:x', 'notes.md', 'https:', 'mailto:', '']) {
       expect(device.webAddress(bad), isNull, reason: bad);
     }
+  });
+
+  testWidgets('settings fill a narrow screen, and Back leaves them', (tester) async {
+    await start(tester, size: const Size(390, 800));
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.text('Done'), findsNothing);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsNothing);
+
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    // Turned sideways there is room for a dialog. Done stays in sight without scrolling.
+    tester.view.physicalSize = const Size(800, 390);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.text('Done').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsNothing);
+    await close(tester);
+  });
+
+  testWidgets('search counts and marks what it found', (tester) async {
+    at('one.md').writeAsStringSync('One\n\nan oak board');
+    at('two.md').writeAsStringSync('Two\n\npine');
+    await start(tester);
+    expect(find.text('2 notes'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'oak');
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 2 notes'), findsOneWidget);
+    final row = tester.widget<Text>(find.text('an oak board'));
+    final words = <String>[];
+    row.textSpan!.visitChildren((span) {
+      if (span is TextSpan && span.style?.color == Palette.light.accent) words.add(span.text!);
+      return true;
+    });
+    expect(words, ['oak']);
+    await close(tester);
+  });
+
+  testWidgets('dates follow the country of the device', (tester) async {
+    addTearDown(tester.platformDispatcher.clearLocaleTestValue);
+    final now = DateTime(2026, 12, 31);
+    for (final (locale, day, older) in const [
+      (Locale('en', 'US'), 'Nov 14', 'Aug 2, 2025'),
+      (Locale('en', 'GB'), '14 Nov', '2 Aug 2025'),
+    ]) {
+      tester.platformDispatcher.localeTestValue = locale;
+      await tester.pumpWidget(MaterialApp(home: Container(key: ValueKey(locale))));
+      final context = tester.element(find.byKey(ValueKey(locale)));
+      expect(shortDate(context, DateTime(2026, 11, 14), now), day);
+      expect(shortDate(context, DateTime(2025, 8, 2), now), older);
+      expect(shortDate(context, DateTime(2026, 12, 28), now), 'Mon');
+    }
+  });
+
+  test('switches and dark dialogs can be told from what is behind them', () {
+    double contrast(Color a, Color b) {
+      final (x, y) = (a.computeLuminance() + 0.05, b.computeLuminance() + 0.05);
+      return x > y ? x / y : y / x;
+    }
+
+    for (final brightness in Brightness.values) {
+      final theme = themeFor(brightness);
+      final dialog = theme.dialogTheme.backgroundColor!;
+      for (final part in [theme.switchTheme.trackOutlineColor!, theme.switchTheme.thumbColor!]) {
+        expect(contrast(part.resolve({})!, dialog), greaterThan(3));
+      }
+    }
+    final dialog = themeFor(Brightness.dark).dialogTheme;
+    final edge = (dialog.shape! as RoundedRectangleBorder).side.color;
+    final behind = Color.alphaBlend(Colors.black54, Palette.dark.page);
+    // ignore: avoid_print
+    print('edge of a dark dialog: ${contrast(edge, behind).toStringAsFixed(2)}:1');
+    expect(contrast(edge, behind), greaterThan(3));
   });
 
   testWidgets('the theme is remembered, and settings fit a small window', (tester) async {

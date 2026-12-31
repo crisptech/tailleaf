@@ -15,6 +15,7 @@ import '../vault/vault_service.dart';
 import 'auto_update.dart';
 import 'device.dart' as device;
 import 'encryption.dart';
+import 'fingerprint.dart';
 import 'home_screen.dart';
 import 'notes_model.dart';
 import 'settings.dart';
@@ -23,14 +24,17 @@ import 'sync_dialog.dart';
 import 'trash_dialog.dart';
 import 'tray.dart';
 
-/// Throws [VaultLocked] if the notes are encrypted and there is no secret.
-typedef OpenStore = Future<NoteStore> Function(Settings settings, String? secret);
+/// Throws [VaultLocked] if the notes are encrypted and there is neither a secret nor
+/// their key.
+typedef OpenStore = Future<NoteStore> Function(Settings settings, String? secret, KeptKey? key);
 
-Future<NoteStore> _openFolder(Settings settings, String? secret) async => VaultService.start(
+Future<NoteStore> _openFolder(Settings settings, String? secret, KeptKey? key) async =>
+    VaultService.start(
       root: settings.folder,
       indexFile: settings.indexFile,
       keyCopy: settings.place.keyCopy,
       secret: secret,
+      key: key,
       sync: SyncSetup(
         bookFile: settings.syncFile,
         name: await device.name(),
@@ -87,6 +91,11 @@ class _TailleafAppState extends State<TailleafApp> {
 
   /// The notes are encrypted and wait for the passphrase.
   bool _locked = false;
+
+  late final _fingerprint = Fingerprint(widget.settings);
+
+  /// The owner locked them just now, so nothing asks for a fingerprint by itself.
+  bool _lockedByHand = false;
 
   /// Nothing is shown while the notes are being closed.
   bool _covered = false;
@@ -193,10 +202,10 @@ class _TailleafAppState extends State<TailleafApp> {
   }
 
   /// Opens the notes. Throws [WrongSecret].
-  Future<void> _start([String? secret]) async {
+  Future<void> _start([String? secret, KeptKey? key]) async {
     try {
       await _closed;
-      final store = await widget.openStore(_settings, secret);
+      final store = await widget.openStore(_settings, secret, key);
       if (!mounted) {
         await store.stop();
         return;
@@ -227,6 +236,7 @@ class _TailleafAppState extends State<TailleafApp> {
         _model = model;
         _problem = null;
         _locked = false;
+        _lockedByHand = false;
       });
       device.setLockable(model.isSealed);
       await model.start(lastOpen: last);
@@ -260,9 +270,32 @@ class _TailleafAppState extends State<TailleafApp> {
   Future<String?> _unlock(String secret) async {
     try {
       await _start(secret);
+      if (_model?.isSealed ?? false) _fingerprint.typed(_settings.place.readKey()?.id);
       return null;
     } on WrongSecret catch (e) {
       return e.message;
+    }
+  }
+
+  /// Returns why it did not work, if there is something to say.
+  Future<String?> _unlockWithFingerprint() async {
+    KeptKey? key;
+    try {
+      // The two weeks can end while the lock screen is there, which then says so.
+      if (_fingerprint.isDue) return null;
+      key = await _fingerprint.open();
+      if (key != null) await _start(null, key);
+      return null;
+    } on WrongSecret {
+      // Kept for another key file, for example one from a backup.
+      await _fingerprint.turnOff();
+      return 'The fingerprint no longer opens these notes. Type your passphrase.';
+    } on VaultException catch (e) {
+      return e.message;
+    } finally {
+      key?.bytes.fillRange(0, key.bytes.length, 0);
+      // It may be switched off now.
+      if (mounted) setState(() {});
     }
   }
 
@@ -281,13 +314,16 @@ class _TailleafAppState extends State<TailleafApp> {
   }
 
   /// Locks encrypted notes. Their key is gone from the memory after this.
-  Future<void> _lock() async {
+  Future<void> _lock({bool byHand = false}) async {
     // A recovery key on the screen is shown only once, so it must not go away.
     if (_covered || _asking || !(_model?.isSealed ?? false)) return;
     _navigator.currentState?.popUntil((route) => route.isFirst);
     setState(() => _covered = true);
     try {
-      if (await _closeNotes()) _showLock();
+      if (await _closeNotes()) {
+        _lockedByHand = byHand;
+        _showLock();
+      }
     } finally {
       if (mounted) setState(() => _covered = false);
     }
@@ -303,7 +339,13 @@ class _TailleafAppState extends State<TailleafApp> {
           onRun: (secret, passphrase, onProgress) async {
             final run = widget.encryption;
             if (step == EncryptionStep.change) {
-              return run.change(_settings, secret, passphrase);
+              final recovery = await run.change(_settings, secret, passphrase);
+              _fingerprint.typed(_settings.place.readKey()?.id);
+              return recovery;
+            }
+            if (step == EncryptionStep.fingerprint) {
+              await _fingerprint.turnOn(await run.key(_settings, secret));
+              return null;
             }
             if (!await _closeNotes()) {
               throw const VaultException('The open note could not be saved, so nothing was changed.');
@@ -316,6 +358,7 @@ class _TailleafAppState extends State<TailleafApp> {
                 _settings.lastNote = null;
               } else {
                 await run.turnOff(_settings, secret, onProgress);
+                await _fingerprint.turnOff();
               }
             } finally {
               // If it did not work, the notes are as they were.
@@ -424,14 +467,17 @@ class _TailleafAppState extends State<TailleafApp> {
 
   void _openSettings() => showDialog<void>(
         context: _navigator.currentContext!,
+        // On a narrow screen the settings fill all of it.
+        useSafeArea: false,
         builder: (context) => SettingsDialog(
           settings: _settings,
           sync: _model?.sync,
           onUpdate: _update,
           model: _model,
+          fingerprint: _fingerprint,
           onLock: () {
             Navigator.of(context).pop();
-            _lock();
+            _lock(byHand: true);
           },
           onEncryption: (step) {
             Navigator.of(context).pop();
@@ -472,7 +518,7 @@ class _TailleafAppState extends State<TailleafApp> {
                 model: model,
                 onSettings: _openSettings,
                 onSync: model.sync == null ? null : _openSync,
-                onLock: model.isSealed ? _lock : null,
+                onLock: model.isSealed ? () => _lock(byHand: true) : null,
                 onUpdate: _update,
                 newNote: _newNotes,
               ),
@@ -483,6 +529,16 @@ class _TailleafAppState extends State<TailleafApp> {
               ),
             _ when _locked => LockScreen(
                 onUnlock: _unlock,
+                onFingerprint:
+                    _fingerprint.isOn && !_fingerprint.isDue ? _unlockWithFingerprint : null,
+                asksFirst: !_lockedByHand,
+                hint: _fingerprint.clockWentBack
+                    ? 'The clock of this phone was set back. Type your passphrase once, and the '
+                        'fingerprint works again.'
+                    : _fingerprint.isDue
+                    ? 'You have not typed your passphrase for two weeks. Type it once, and the '
+                        'fingerprint works again.'
+                    : null,
                 onChooseFolder: device.isMobile
                     ? null
                     : () => chooseFolder(_settings.folder, _useFolder),

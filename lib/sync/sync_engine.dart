@@ -539,6 +539,15 @@ class SyncEngine {
         port: hello['port']! as int,
       );
 
+  Completer<Never>? _stopEntering;
+
+  /// Gives up on [enterCode], which then fails at once.
+  void cancelEntering() {
+    final stop = _stopEntering;
+    if (stop == null || stop.isCompleted) return;
+    stop.completeError(const VaultException('Pairing was cancelled.'));
+  }
+
   /// Pairs with the device that shows [text]. Returns its name.
   Future<String> enterCode(String text) async {
     final code = PairingCode.read(text);
@@ -550,14 +559,20 @@ class SyncEngine {
       throw const VaultException('That is the code of this device. Type it on the other one.');
     }
     Wire? wire;
+    final stop = _stopEntering = Completer<Never>()..future.ignore();
+    Future<T> orStop<T>(Future<T> work) => Future.any([work, stop.future]);
     try {
       final ports = [
         for (final (place, port) in setup.ports.indexed)
           if (place & 3 == code.portStep) port,
       ];
       final hello = {'for': 'pairing', ..._me};
-      wire = (await _call(address, ports, hello, _pairingKey(code), seconds: 8)).wire;
-      final answer = (await wire.read().timeout(const Duration(seconds: 8))).values;
+      final call = _call(address, ports, hello, _pairingKey(code), seconds: 8);
+      call.then((found) {
+        if (stop.isCompleted) found.wire.close();
+      }).ignore();
+      wire = (await orStop(call)).wire;
+      final answer = (await orStop(wire.read().timeout(const Duration(seconds: 8)))).values;
       final device = _deviceFrom(answer, base64Decode(answer['key']! as String), address);
       _links[device.id]?.close();
       _putDevice(device);

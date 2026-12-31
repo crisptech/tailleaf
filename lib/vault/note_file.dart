@@ -47,7 +47,7 @@ String hashBytes(List<int> bytes) => sha256.convert(bytes).toString();
 /// What the note list shows.
 ({String title, String snippet}) describe(String text, String fallback) {
   String? title;
-  final snippet = StringBuffer();
+  var snippet = '';
   var start = 0;
   while (start <= text.length && snippet.length < 160) {
     var end = text.indexOf('\n', start);
@@ -57,14 +57,21 @@ String hashBytes(List<int> bytes) => sha256.convert(bytes).toString();
       if (title == null) {
         title = line;
       } else {
-        if (snippet.isNotEmpty) snippet.write(' ');
-        snippet.write(line);
+        snippet = joinLines(snippet, line);
       }
     }
     start = end + 1;
   }
-  return (title: title ?? fallback, snippet: snippet.toString());
+  return (title: title ?? fallback, snippet: snippet);
 }
+
+/// Puts [next] behind [text], so that one can see that it was another line.
+String joinLines(String text, String next) {
+  if (text.isEmpty || next.isEmpty) return '$text$next';
+  return '$text${_ended.hasMatch(text) ? ' ' : ' \u00B7 '}$next';
+}
+
+final _ended = RegExp(r'[.!?:;,\u2026]$');
 
 final _prefix = RegExp(r'^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s*)?|\d{1,9}[.)]\s+)+');
 final _link = RegExp(r'!?\[([^\]]*)\]\([^)]*\)');
