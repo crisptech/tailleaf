@@ -184,15 +184,27 @@ void listen({
   required void Function() onShown,
   required void Function() onReplaced,
   required void Function() onLock,
-}) =>
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'quit') return onQuit();
-      if (call.method == 'lock') onLock();
-      if (call.method == 'newNote') onNewNote();
-      if (call.method == 'hidden') onHidden();
-      if (call.method == 'shown') onShown();
-      if (call.method == 'replaced') onReplaced();
-    });
+  required Future<void> Function() onSync,
+  required void Function() onStopSync,
+}) {
+  _channel.setMethodCallHandler((call) async {
+    if (call.method == 'quit') return onQuit();
+    if (call.method == 'sync') await onSync();
+    if (call.method == 'stopSync') onStopSync();
+    if (call.method == 'lock') onLock();
+    if (call.method == 'newNote') onNewNote();
+    if (call.method == 'hidden') onHidden();
+    if (call.method == 'shown') onShown();
+    if (call.method == 'replaced') onReplaced();
+  });
+  // Android may have started the app only to sync.
+  if (isMobile) _channel.invokeMethod<void>('listening').catchError((_) {});
+}
+
+/// Whether Android starts this app now and then to sync while it is closed.
+void syncWhileClosed(bool on) {
+  if (isMobile) _channel.invokeMethod<void>('syncWhileClosed', on).catchError((_) {});
+}
 
 /// Whether there is something to lock: the menu of the icon then offers it, and a
 /// phone shows no picture of the notes in its list of open apps.

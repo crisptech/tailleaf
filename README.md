@@ -12,6 +12,7 @@ phones for long yet. Keep a copy of notes that matter.**
   works without a connection.
 - While both apps are open, each save shows up on the other device at once, also in a note that is open
   there.
+- The phone also syncs while the app is closed, about every 15 minutes. See [Good to know](#good-to-know).
 - Notes changed on both devices while they were apart are joined. If both changed the same words, both
   versions stay in the note, and the second one says which device it came from.
 - Notes look finished while you write them: headings, bold, lists, tick boxes, quotes and code, without
@@ -95,7 +96,8 @@ passphrase when it starts.
 - You get a recovery key. It opens the notes on this device if you forget the passphrase. Keep it in a
   password manager or on paper. Without both, nobody can open this device's copy of the notes.
 - The notes lock when you quit, when the computer sleeps, and with Ctrl+L or the lock below the notes. The
-  phone locks 5 minutes after you leave the app. Locked notes do not sync. Closing the window on Windows does
+  phone locks 5 minutes after you leave the app. Locked notes do not sync, also not while the app is closed. They
+  catch up when you unlock them. Closing the window on Windows does
   not lock them if Tailleaf goes on next to the clock.
 - On a phone with Android 9 or later and a fingerprint set up, **Settings, Unlock with fingerprint** saves you the
   typing. The passphrase is still needed every two weeks, after another fingerprint was added to the phone, and
@@ -119,7 +121,11 @@ The notes are encrypted with XChaCha20-Poly1305 and the passphrase is stretched 
 ## Good to know
 
 - Both devices have to be on at the same time to exchange notes, because no server keeps them.
-- The phone syncs while the app is open, and catches up as soon as it is opened.
+- While the app is closed, the phone syncs about every 15 minutes. **Settings, Sync while closed** switches it off.
+  Android picks the moment: with the phone lying unused, or an app that is rarely opened, it can take hours. Some
+  phones stop apps in the background on their own. Open the app to sync at once.
+- After **Force stop** in the settings of Android, nothing syncs until you open the app again.
+- The button for devices below the notes says when each device was last connected.
 - A deleted note is deleted on all devices, and goes to the trash on each. If someone went on writing in
   it on another device, it stays.
 - Removing the app from the phone removes the notes on that phone.
@@ -167,7 +173,8 @@ flutter build apk --split-per-abi
 ```
 
 `tool/release.ps1` makes the installer, the Android app and the signed `Tailleaf.update`, and needs Inno
-Setup. The app accepts updates signed with the key in `lib/update/key.dart`, from the releases named in
+Setup. If the project is in your user folder, it builds from a temporary drive letter, so that your name is not in
+the apps. The app accepts updates signed with the key in `lib/update/key.dart`, from the releases named in
 `lib/update/updater.dart`: put yours there.
 
 ## License

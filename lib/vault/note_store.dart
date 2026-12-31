@@ -73,4 +73,8 @@ abstract interface class SyncControl {
   /// The app came to the front, or left it.
   Future<void> wake();
   Future<void> sleep();
+
+  /// Syncs once while the app is not in front. Completes when that is done.
+  Future<void> syncOnce();
+  Future<void> stopOnce();
 }

@@ -20,6 +20,7 @@ class Settings extends ChangeNotifier {
       _autoUpdate = values['autoUpdate'] != false;
       _triedUpdate = values['triedUpdate'] as String?;
       _showMarks = values['showMarks'] == true;
+      _syncClosed = values['syncClosed'] != false;
       _tray = values['tray'] != false;
       _trayTold = values['trayTold'] == true;
       _theme = ThemeMode.values.asNameMap()[values['theme']] ?? ThemeMode.system;
@@ -48,6 +49,7 @@ class Settings extends ChangeNotifier {
   String? _triedUpdate;
   ThemeMode _theme = ThemeMode.system;
   bool _showMarks = false;
+  bool _syncClosed = true;
   bool _tray = true;
   bool _trayTold = false;
 
@@ -83,6 +85,14 @@ class Settings extends ChangeNotifier {
     if (value == _triedUpdate) return;
     _triedUpdate = value;
     _write();
+  }
+
+  /// Let a phone sync now and then while the app is closed.
+  bool get syncClosed => _syncClosed;
+  set syncClosed(bool value) {
+    if (value == _syncClosed) return;
+    _syncClosed = value;
+    _save();
   }
 
   /// Keep running next to the clock when the window is closed.
@@ -161,6 +171,7 @@ class Settings extends ChangeNotifier {
           'triedUpdate': ?_triedUpdate,
           'theme': _theme.name,
           'showMarks': _showMarks,
+          'syncClosed': _syncClosed,
           'tray': _tray,
           'trayTold': _trayTold,
         })),

@@ -26,6 +26,7 @@ class SyncSetup {
     this.shownAddress,
     this.ports = usualPorts,
     this.update,
+    this.asleep = false,
   });
 
   final String bookFile;
@@ -50,6 +51,10 @@ class SyncSetup {
 
   /// How to find new versions of the app. Null if it cannot replace itself.
   final UpdateSetup? update;
+
+  /// Nobody looks at the app, so sync begins with [SyncEngine.wake] or
+  /// [SyncEngine.syncOnce].
+  final bool asleep;
 }
 
 /// Finds the paired devices, keeps connections to them and pairs new ones.
@@ -105,7 +110,7 @@ class SyncEngine {
   DateTime _nextLook = DateTime(0);
   String? _bindProblem;
   bool _pairing = false;
-  bool _awake = true;
+  late bool _awake = !setup.asleep;
   bool _stopped = false;
   bool _ticking = false;
 
@@ -232,11 +237,13 @@ class SyncEngine {
     if (_ticking || _stopped || !_awake) return;
     _ticking = true;
     try {
-      if (updater != null && DateTime.now().isAfter(_nextVersionLook)) {
-        _nextVersionLook = DateTime.now().add(const Duration(seconds: 10));
-        unawaited(updater!.look());
+      if (_once == null) {
+        if (updater != null && DateTime.now().isAfter(_nextVersionLook)) {
+          _nextVersionLook = DateTime.now().add(const Duration(seconds: 10));
+          unawaited(updater!.look());
+        }
+        unawaited(updater?.ask());
       }
-      unawaited(updater?.ask());
       await _look();
       if (_stopped) return;
       final now = DateTime.now();
@@ -259,6 +266,11 @@ class SyncEngine {
 
   /// The app came to the front: connections from before may be dead.
   void wake() {
+    _once = null;
+    _wake();
+  }
+
+  void _wake() {
     _awake = true;
     _sleeping?.cancel();
     if (setup.mobile) _dropAll();
@@ -279,6 +291,50 @@ class SyncEngine {
       _awake = false;
       _dropAll();
     });
+  }
+
+  /// The run of [syncOnce] that goes on, if any.
+  Object? _once;
+
+  static const _onceTime = Duration(seconds: 25);
+
+  /// Exchanges notes with every device that is there, then sleeps again. For a phone
+  /// whose app is not in front. Asks no server. [wake] takes over from it.
+  Future<void> syncOnce() async {
+    // Someone looks at the app, or did a moment ago.
+    if (_stopped || _awake && !(_sleeping?.isActive ?? false)) return;
+    final run = _once = Object();
+    _wake();
+    final watch = Stopwatch()..start();
+    while (_once == run && !_stopped && watch.elapsed < _onceTime && !_isDone(watch.elapsed)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (_once == run) stopOnce();
+  }
+
+  /// Ends [syncOnce] now. What is still missing comes with the next run.
+  void stopOnce() {
+    if (_once == null) return;
+    _once = null;
+    _awake = false;
+    _dropAll();
+  }
+
+  bool _isDone(Duration since) {
+    if (_devices.isEmpty) return true;
+    // Android may need a moment to give a sleeping phone its network back.
+    if (_address == null) return since > const Duration(seconds: 5);
+    // All, and not any: each has to know that the others are done.
+    var done = true;
+    for (final device in _devices) {
+      if (_links[device.id] case final link?) {
+        if (!link.isDone) done = false;
+      } else if ((_failures[device.id] ?? 0) < 2) {
+        // The second call tries all ports. Then nobody is there.
+        done = false;
+      }
+    }
+    return done;
   }
 
   void _dropAll() {
@@ -633,9 +689,40 @@ class _Link {
   bool _compared = false;
   bool _closed = false;
 
+  /// Since something other than a ping or its answer went over the wire.
+  final _quiet = Stopwatch()..start();
+  int _pings = 0;
+  int _pongs = 0;
+
+  /// The number of the ping that was sent after everything else.
+  int? _lastPing;
+
   void _send(Message message) {
     _sinceSent.reset();
+    if (message.values['t'] == 'ping') {
+      _pings++;
+    } else if (message.values['t'] != 'pong') {
+      _stir();
+    }
     wire.send(message);
+  }
+
+  void _stir() {
+    _quiet.reset();
+    _lastPing = null;
+  }
+
+  /// Whether both have everything. Notes on the wire do not count as arrived: the
+  /// other device answers in order, so it has them when it answers a later ping.
+  bool get isDone {
+    // The next connection tries again.
+    if (session.problem != null) return true;
+    if (!session.compared || session.left > 0 || session.isWaiting) return false;
+    if (_lastPing == null) {
+      _send((values: {'t': 'ping'}, bytes: null));
+      _lastPing = _pings;
+    }
+    return _pongs >= _lastPing! && _quiet.elapsed > const Duration(milliseconds: 300);
   }
 
   Future<void> _room() async {
@@ -671,6 +758,7 @@ class _Link {
         } else if ((message.values['t']! as String).startsWith('update')) {
           engine.updater?.receive(_send, message);
         } else {
+          message.values['t'] == 'pong' ? _pongs++ : _stir();
           session.receive(message);
           // Many notes may be here already. Timers and the app get a turn now and
           // then, so that notes and progress show before the last one is in.

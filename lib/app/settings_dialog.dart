@@ -215,6 +215,34 @@ class SettingsDialog extends StatelessWidget {
                   ),
                 ),
               ],
+              if (device.isMobile) ...[
+                const SizedBox(height: 24),
+                MergeSemantics(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Sync while closed', style: Type.strong),
+                            const SizedBox(height: 4),
+                            Text(
+                              'About every 15 minutes, less often while the phone is not used. '
+                              'Encrypted notes wait until you unlock them.',
+                              style: Type.small.copyWith(color: p.quiet),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Switch(
+                        value: settings.syncClosed,
+                        onChanged: (on) => settings.syncClosed = on,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               if (sync case final sync?) ...[
                 const SizedBox(height: 24),
                 MergeSemantics(

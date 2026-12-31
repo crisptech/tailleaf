@@ -15,6 +15,7 @@ credentials*
 .pub-cache/
 .pub/
 /build/
+/.release/
 /coverage/
 *.symbols
 *.map.json

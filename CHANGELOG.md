@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 (2026-12-31)
+
+- The phone syncs while Tailleaf is closed, about every 15 minutes, also after a restart. Android picks the moment,
+  and it can take hours while the phone lies unused. **Settings, Sync while closed** switches it off. Encrypted
+  notes that are locked wait until you unlock them. In the Android emulator, a new note on the computer arrived in
+  20 of 20 runs with the app closed, each within 0.8 seconds. With 0.6.0 it waited until the app was opened.
+- Two new permissions on Android, which it grants without asking: to see whether there is a network, and to go on
+  after a restart.
+
 ## 0.6.0 (2026-12-31)
 
 - Encrypted notes open with your fingerprint on the phone. Switch it on in **Settings, Unlock with fingerprint**. It

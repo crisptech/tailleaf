@@ -52,6 +52,7 @@ void main() {
       UpdateSetup? update,
       String? secret,
       List<int>? at,
+      bool asleep = false,
       String address = '127.0.0.1'}) async {
     final service = await VaultService.start(
       secret: secret,
@@ -65,6 +66,7 @@ void main() {
         shownAddress: shown,
         ports: at ?? ports,
         update: update,
+        asleep: asleep,
       ),
     );
     running.add(service);
@@ -518,6 +520,121 @@ void main() {
     print('19 MB in ${watch.elapsedMilliseconds} ms, a note meanwhile after $note ms, ${done.length} steps shown');
     expect(File(await pc.sync!.fetchUpdate()).readAsBytesSync(), [1, 2, 3]);
     await heard.cancel();
+  });
+
+  group('a phone whose app is closed', () {
+    late VaultService pc, phone;
+    late OpenNote note;
+
+    /// Paired, with one note on both, and then started by Android without a screen.
+    Future<void> begin({UpdateSetup? update}) async {
+      pc = await start('PC');
+      phone = await start('Phone', mobile: true);
+      note = await pc.create('one\n\ntwo\n\nthree');
+      await pair(pc, phone);
+      await until(() => read('Phone', note.path) != null, 'first note');
+      await stop(phone);
+      phone = await start('Phone', mobile: true, asleep: true, update: update);
+    }
+
+    bool isAway() => !phone.sync!.state!.anyConnected;
+
+    test('syncs when it is told to, both ways, and only then', () async {
+      await begin();
+      final times = <int>[];
+      for (var i = 0; i < 20; i++) {
+        await pc.create('PC $i');
+        await phone.create('Phone $i');
+        if (i == 0) await Future<void>.delayed(const Duration(seconds: 3));
+        expect(await phone.list(), hasLength(2 * i + 2), reason: 'it sleeps');
+        final watch = Stopwatch()..start();
+        await phone.sync!.syncOnce();
+        times.add(watch.elapsedMilliseconds);
+        expect(await phone.list(), hasLength(2 * i + 3), reason: 'the note of the computer is here');
+        expect(await pc.list(), hasLength(2 * i + 3), reason: 'and the other one there');
+        await state(phone, (_) => isAway(), 'asleep again');
+        // The dialog for devices says when the devices last met.
+        final seen = phone.sync!.state!.devices.single.seen!;
+        expect(DateTime.now().difference(seen), lessThan(const Duration(seconds: 2)));
+      }
+      times.sort();
+      // ignore: avoid_print
+      print('20 runs with a new note each way: median ${times[10]} ms, longest ${times.last} ms');
+      expect(times[10], lessThan(3000));
+    });
+
+    test('gets what the computer joined in the same run', () async {
+      await begin();
+      for (var i = 0; i < 10; i++) {
+        final there = await pc.open(note.path), here = await phone.open(note.path);
+        expect(here.content.text, there.content.text);
+        await pc.save(there, '${there.content.text}\n\nPC $i');
+        await phone.save(here, 'Phone $i\n\n${here.content.text}');
+        await phone.sync!.syncOnce();
+        final text = read('Phone', note.path)!;
+        expect(text, read('PC', note.path));
+        expect(text, allOf(contains('PC $i'), contains('Phone $i')));
+      }
+    });
+
+    test('stays awake if the app is opened meanwhile, and ends when Android says so', () async {
+      await begin();
+      final run = phone.sync!.syncOnce();
+      await phone.sync!.wake();
+      await run;
+      await Future<void>.delayed(const Duration(seconds: 1));
+      await state(phone, (x) => x.anyConnected, 'connected');
+      await phone.sync!.syncOnce();
+      expect(isAway(), isFalse, reason: 'the open app goes on');
+
+      await stop(phone);
+      phone = await start('Phone', mobile: true, asleep: true);
+      await stop(pc);
+      final watch = Stopwatch()..start();
+      final ended = phone.sync!.syncOnce();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await phone.sync!.stopOnce();
+      await ended;
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    });
+
+    test('gives up when the computer is off, and asks no server', () async {
+      var asked = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) {
+        asked++;
+        request.response
+          ..statusCode = 404
+          ..close();
+      });
+      await begin(
+        update: UpdateSetup(
+          home: p.join(home.path, 'updates'),
+          platform: 'android_arm64',
+          build: 3,
+          web: 'http://127.0.0.1:${server.port}/',
+        ),
+      );
+      await phone.sync!.syncOnce();
+      await stop(pc);
+      final watch = Stopwatch()..start();
+      await phone.sync!.syncOnce();
+      // ignore: avoid_print
+      print('gave up after ${watch.elapsedMilliseconds} ms');
+      expect(watch.elapsed, lessThan(const Duration(seconds: 14)));
+      await Future<void>.delayed(const Duration(seconds: 2));
+      expect(asked, 0);
+      await phone.sync!.wake();
+      await until(() => asked > 0, 'an open app asks');
+    });
+
+    test('has nothing to do without a paired device', () async {
+      phone = await start('Phone', mobile: true, asleep: true);
+      final watch = Stopwatch()..start();
+      await phone.sync!.syncOnce();
+      expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+    });
   });
 
   test('1,000 notes arrive', () async {

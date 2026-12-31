@@ -6,6 +6,10 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
     <!-- To unlock encrypted notes with a fingerprint, if the owner turns that on. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <!-- To sync while the app is closed: only when there is a network, and also after
+         the phone was restarted. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
@@ -14,6 +18,10 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <receiver android:name=".AppUpdate" android:exported="false"/>
+        <service
+            android:name=".SyncJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"

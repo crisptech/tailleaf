@@ -10,6 +10,11 @@ import 'package:tailleaf/vault/vault.dart';
 
 class FakeSync implements SyncControl {
   @override
+  Future<void> syncOnce() async => calls.add('once');
+  @override
+  Future<void> stopOnce() async => calls.add('stop once');
+
+  @override
   SyncState? state = const SyncState();
   final _states = StreamController<SyncState>.broadcast(sync: true);
   @override

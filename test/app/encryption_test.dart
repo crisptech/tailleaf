@@ -466,6 +466,17 @@ void main() {
       expect(questions, 2);
       expect(find.text('Zanzibar'), findsWidgets);
 
+      // Android starts the app to sync: there is no screen for a question.
+      await close(tester);
+      go(const [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+      await start(tester, size: phone);
+      await tester.pump(const Duration(seconds: 5));
+      expect(questions, 2);
+      go(const [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+      await tester.pumpAndSettle();
+      expect(questions, 3);
+      expect(find.text('Zanzibar'), findsWidgets);
+
       await openSettings(tester);
       await tap(tester, find.text('Turn off'));
       await tester.enterText(field('Passphrase or recovery key'), passphrase);

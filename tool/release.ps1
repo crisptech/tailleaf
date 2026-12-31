@@ -2,13 +2,61 @@
 # Tailleaf.update, by which installed apps notice them. It is written last.
 #
 #   powershell -File tool\release.ps1
+#   powershell -File tool\release.ps1 -Trial    everything but Tailleaf.update
 #
 # Needs Flutter, Visual Studio with C++, the Android NDK, Git, Inno Setup 6 or 7, and for an Android app
 # that can update released ones, android\key.properties with the signing key. The
 # same key signs Tailleaf.update, with the Java of Android Studio.
-param([string]$Flutter = 'C:\src\flutter\bin\flutter.bat')
+#
+# The tools write the path of this folder into the apps, and with it the name of whoever
+# builds them. So this builds from a drive letter of its own, and fails if the name
+# still got in. What was built that way is in .release\built afterwards.
+param([string]$Flutter = 'C:\src\flutter\bin\flutter.bat', [switch]$Trial)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
+
+# These remember the path they were made under, so each path has its own.
+$remembers = 'build', '.dart_tool\flutter_build', '.dart_tool\hooks_runner'
+function Move-Built($From, $To) {
+  foreach ($folder in $remembers) {
+    if (-not (Test-Path "$From\$folder")) { continue }
+    if (Test-Path "$To\$folder") { Remove-Item "$To\$folder" -Recurse -Force }
+    New-Item -ItemType Directory -Force (Split-Path "$To\$folder") | Out-Null
+    Move-Item "$From\$folder" "$To\$folder"
+  }
+}
+
+if ($root -like "$env:USERPROFILE\*") {
+  $letter = 'T', 'U', 'V', 'W', 'X', 'Y', 'Z' | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
+  if (-not $letter) { throw 'No drive letter is free.' }
+  $aside = "$root\.release\aside"
+  # Only there if an earlier run was cut off.
+  if (-not (Test-Path $aside)) { Move-Built $root $aside }
+  # One folder up, because the Windows build fails at the root of a drive.
+  subst "${letter}:" (Split-Path $root)
+  $more = @(if ($Trial) { '-Trial' })
+  try {
+    powershell -NoProfile -ExecutionPolicy Bypass -File "${letter}:\$(Split-Path $root -Leaf)\tool\release.ps1" -Flutter $Flutter @more
+    $failed = $LASTEXITCODE
+  } finally {
+    subst "${letter}:" /D
+    Move-Built $root "$root\.release\built"
+    Move-Built $aside $root
+    Remove-Item $aside -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  exit $failed
+}
+
+# Fails if a file contains the folder of the user, as text of either kind.
+function Test-Names([string]$Name, [IO.Stream]$Stream) {
+  $all = New-Object IO.MemoryStream
+  $Stream.CopyTo($all)
+  $text = [Text.Encoding]::GetEncoding(28591).GetString($all.ToArray()) -replace "`0"
+  if ($text -match ('Users[\\/]+' + [regex]::Escape((Split-Path $env:USERPROFILE -Leaf)))) {
+    throw "$Name contains the folder of the user."
+  }
+}
+
 Push-Location $root
 try {
   $version = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([\d.]+)').Matches[0].Groups[1].Value
@@ -26,6 +74,8 @@ try {
   $make = Get-ChildItem "$sdk\ndk\*\prebuilt\windows-x86_64\bin\make.exe" | Sort-Object FullName | Select-Object -Last 1
   if (-not $make) { throw 'The Android NDK was not found.' }
   $env:PATH = "$($make.DirectoryName);$env:ProgramFiles\Git\bin;$env:PATH"
+  # Kotlin cannot keep notes for its next build across two drives.
+  $env:GRADLE_OPTS = '-Dorg.gradle.project.kotlin.incremental=false'
   & $Flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64
   if ($LASTEXITCODE) { throw 'The Android build failed.' }
 
@@ -49,7 +99,24 @@ try {
   if ($LASTEXITCODE) { throw 'The installer could not be made.' }
   Copy-Item build\app\outputs\flutter-apk\app-arm64-v8a-release.apk "dist\Tailleaf-$version.apk" -Force
 
-  if (Test-Path android\key.properties) {
+  $files = @(Get-ChildItem $built -Recurse -File) + (Get-Item "dist\Tailleaf-$version-setup.exe")
+  foreach ($file in $files) {
+    $stream = $file.OpenRead()
+    try { Test-Names $file.Name $stream } finally { $stream.Dispose() }
+  }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $apk = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "dist\Tailleaf-$version.apk").ProviderPath)
+  try {
+    foreach ($entry in $apk.Entries) {
+      $stream = $entry.Open()
+      try { Test-Names "$($entry.FullName) in the Android app" $stream } finally { $stream.Dispose() }
+    }
+    "No folder of the user in $($files.Count + $apk.Entries.Count) files."
+  } finally { $apk.Dispose() }
+
+  if ($Trial) {
+    'A trial, so no Tailleaf.update.'
+  } elseif (Test-Path android\key.properties) {
     & "$PSScriptRoot\sign_update.ps1" -Folder dist -Files @{
       windows_x64 = "Tailleaf-$version-setup.exe"; android_arm64 = "Tailleaf-$version.apk"
     }

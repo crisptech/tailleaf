@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../design/theme.dart';
 import '../sync/sync_engine.dart';
+import '../sync/sync_state.dart';
 import '../update/updater.dart';
 import '../update/version.dart';
 import '../vault/key_file.dart';
@@ -39,6 +40,7 @@ Future<NoteStore> _openFolder(Settings settings, String? secret, KeptKey? key) a
         bookFile: settings.syncFile,
         name: await device.name(),
         mobile: device.isMobile,
+        asleep: _startsHidden,
         address: device.testAddress,
         shownAddress: device.testShownAddress,
         update: UpdateSetup(
@@ -51,6 +53,10 @@ Future<NoteStore> _openFolder(Settings settings, String? secret, KeptKey? key) a
         ),
       ),
     ).whenComplete(() => _wasOpen = true);
+
+/// Android started the app, or opens the notes, without anybody looking.
+bool get _startsHidden =>
+    device.isMobile && WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
 
 /// The notes were open before since the app started.
 bool _wasOpen = false;
@@ -87,7 +93,7 @@ class _TailleafAppState extends State<TailleafApp> {
   final _newNotes = ValueNotifier(0);
   NotesModel? _model;
   String? _problem;
-  bool _inFront = true;
+  bool _inFront = !_startsHidden;
 
   /// The notes are encrypted and wait for the passphrase.
   bool _locked = false;
@@ -156,8 +162,41 @@ class _TailleafAppState extends State<TailleafApp> {
       onShown: _auto.shown,
       onReplaced: () => _replaced = true,
       onLock: _lock,
+      onSync: _syncHidden,
+      onStopSync: () => _model?.sync?.stopOnce(),
     );
-    _start();
+    _settings.addListener(_planSync);
+    _opening = _start();
+  }
+
+  /// Completes when the notes are open or locked.
+  late Future<void> _opening;
+  StreamSubscription<SyncState>? _syncStates;
+
+  /// Android starts this now and then while nobody uses the app.
+  Future<void> _syncHidden() async {
+    await _opening;
+    if (_isAway) await _lock();
+    // Without a passphrase nothing can be read, and so nothing be synced.
+    if (_inFront || _isAway || !_settings.syncClosed) return;
+    try {
+      await _model?.sync?.syncOnce();
+    } on VaultException {
+      // Sync could not start, for example because the folder is gone.
+    }
+  }
+
+  bool? _planned;
+
+  /// Tells Android whether there is anything to do while the app is closed. With
+  /// locked notes there is not, so the phone is left alone until they are opened.
+  void _planSync() {
+    if (!device.isMobile) return;
+    final state = _model?.sync?.state;
+    if (!_locked && state == null) return;
+    final on = !_locked && _settings.syncClosed && state!.devices.isNotEmpty;
+    if (on == _planned) return;
+    device.syncWhileClosed(_planned = on);
   }
 
   /// From the icon next to the clock, whatever is open in the window.
@@ -167,11 +206,14 @@ class _TailleafAppState extends State<TailleafApp> {
     _newNotes.value++;
   }
 
+  /// The app was left so long ago that encrypted notes have to be locked.
+  bool get _isAway => _left != null && DateTime.now().difference(_left!).abs() >= _awayTime;
+
   void _resume() {
     _inFront = true;
     _away?.cancel();
     // A phone may have stopped the app meanwhile, and its timer with it.
-    if (_left case final left? when DateTime.now().difference(left).abs() >= _awayTime) _lock();
+    if (_isAway) _lock();
     _left = null;
     _model?.sync?.wake();
     _noAnswer?.cancel();
@@ -192,6 +234,8 @@ class _TailleafAppState extends State<TailleafApp> {
   @override
   void dispose() {
     _lifecycle.dispose();
+    _settings.removeListener(_planSync);
+    _syncStates?.cancel();
     _noAnswer?.cancel();
     _away?.cancel();
     _tray.dispose();
@@ -205,6 +249,7 @@ class _TailleafAppState extends State<TailleafApp> {
   Future<void> _start([String? secret, KeptKey? key]) async {
     try {
       await _closed;
+      final hidden = !_inFront;
       final store = await widget.openStore(_settings, secret, key);
       if (!mounted) {
         await store.stop();
@@ -239,10 +284,18 @@ class _TailleafAppState extends State<TailleafApp> {
         _lockedByHand = false;
       });
       device.setLockable(model.isSealed);
+      unawaited(_syncStates?.cancel());
+      _syncStates = model.sync?.states.listen((_) => _planSync());
       await model.start(lastOpen: last);
+      // The app was opened or left while the notes were being opened.
+      if (device.isMobile && _inFront == hidden) {
+        // Without a folder there is no sync, and the notes say that already.
+        (_inFront ? model.sync?.wake() : model.sync?.sleep())?.ignore();
+      }
       if (_wantsNote) await model.startNote();
       _wantsNote = false;
       if (!mounted) return;
+      _planSync();
       _tray.follow(model.sync);
       _auto.follow(model.sync);
     } on VaultLocked {
@@ -261,6 +314,7 @@ class _TailleafAppState extends State<TailleafApp> {
       _problem = null;
     });
     device.setLockable(false);
+    _planSync();
     _tray.follow(null, locked: true);
     _auto.follow(null);
     widget.onReady?.call();

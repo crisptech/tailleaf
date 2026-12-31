@@ -398,6 +398,8 @@ class _Sync implements SyncControl {
   static void _stopEntering(SyncEngine engine) => engine.cancelEntering();
   static void _wake(SyncEngine engine) => engine.wake();
   static void _sleep(SyncEngine engine) => engine.sleep();
+  static Future<void> _once(SyncEngine engine) => engine.syncOnce();
+  static void _stopOnce(SyncEngine engine) => engine.stopOnce();
 
   @override
   Future<void> openPairing() => _service._call(_open);
@@ -425,4 +427,8 @@ class _Sync implements SyncControl {
   Future<void> wake() => _service._call(_wake);
   @override
   Future<void> sleep() => _service._call(_sleep);
+  @override
+  Future<void> syncOnce() => _service._call(_once);
+  @override
+  Future<void> stopOnce() => _service._call(_stopOnce);
 }
