@@ -39,6 +39,11 @@ final _tables = (Platform.environment['TAILLEAF_BENCH_TABLES'] ??
         const String.fromEnvironment('TABLES')) ==
     'yes';
 
+/// Turns about every twentieth word into a link to a note or a tag.
+final _links = (Platform.environment['TAILLEAF_BENCH_LINKS'] ??
+        const String.fromEnvironment('LINKS')) ==
+    'yes';
+
 /// Each phase stops at this many frames or this much time, whichever is first.
 const _keys = 200;
 const _budget = Duration(seconds: 12);
@@ -46,6 +51,15 @@ const _budget = Duration(seconds: 12);
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   var text = _tables ? _tableNote(_bytes) : generateNote(bytes: _bytes);
+  if (_links) {
+    var n = 0;
+    text = text.replaceAllMapped(RegExp(r'(?<= )[a-z]{4,}(?= )'), (word) {
+      n++;
+      if (n % 20 == 0) return '[[${word[0]}]]';
+      if (n % 20 == 7) return '[[${word[0]}|shown]]';
+      return n % 20 == 13 ? '#${word[0]}' : word[0]!;
+    });
+  }
   final files = <String, Uint8List>{};
   for (var i = 0; i < _pictures; i++) {
     final name = PictureName.make('$i'.padLeft(32, '0'), 1600, 1200, 'png')!;
@@ -256,6 +270,7 @@ class _BenchState extends State<_Bench> {
                   scrollController: _scroll,
                   focusNode: _focus,
                   style: const TextStyle(fontSize: 16, height: 1.55),
+                  suggest: (_, _) => const [],
                 )
               : TextField(
             controller: _controller,

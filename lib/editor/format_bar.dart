@@ -6,12 +6,15 @@ import 'markdown_parser.dart';
 
 /// Formatting for a keyboard without Ctrl. Sits right above it.
 class FormatBar extends StatelessWidget {
-  const FormatBar({super.key, required this.controller, this.onPicture});
+  const FormatBar({super.key, required this.controller, this.onPicture, this.canLink = false});
 
   final MarkdownController controller;
 
   /// Lets the owner choose pictures for the note.
   final VoidCallback? onPicture;
+
+  /// Whether there are notes to link to.
+  final bool canLink;
 
   @override
   Widget build(BuildContext context) {
@@ -49,6 +52,8 @@ class FormatBar extends StatelessWidget {
                     inTable ? null : () => controller.toggleLines(LineKind.bullet)),
                 button('Tick box', Icons.check_box_outlined, kind == LineKind.task,
                     inTable ? null : () => controller.toggleLines(LineKind.task)),
+                if (canLink)
+                  button('Link to a note', Icons.link, false, controller.startLink),
                 if (onPicture case final add?)
                   button('Add picture', Icons.image_outlined, false, add),
                 if (inTable)

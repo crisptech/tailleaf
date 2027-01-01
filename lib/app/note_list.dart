@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../design/theme.dart';
@@ -23,6 +25,7 @@ class NoteListPane extends StatelessWidget {
     this.onUpdate,
     this.onSearch,
     this.onMove,
+    this.onTag,
     this.narrow = false,
   });
 
@@ -31,6 +34,9 @@ class NoteListPane extends StatelessWidget {
 
   /// Only in a private folder: brings notes in.
   final VoidCallback? onMove;
+
+  /// Gets the tag that was chosen while one is typed in the search.
+  final ValueChanged<String>? onTag;
 
   final NotesModel model;
   final TextEditingController search;
@@ -132,6 +138,8 @@ class NoteListPane extends StatelessWidget {
                           [
                             switch ((model.results?.length, model.notes.length)) {
                               _ when !model.ready => '',
+                              (0, _) when model.query.trim() == '#' =>
+                                model.tags.length == 1 ? '1 tag' : '${model.tags.length} tags',
                               (NoteIndex.mostFound, final n) =>
                                 'the best ${NoteIndex.mostFound} of $n notes',
                               (final found?, 1) => '$found of 1 note',
@@ -172,7 +180,8 @@ class NoteListPane extends StatelessWidget {
   Widget _notes(BuildContext context, Palette p) {
     final results = model.results;
     final shown = results ?? model.notes;
-    if (shown.isEmpty) {
+    final tags = onTag == null ? const <NoteTag>[] : model.tags;
+    if (shown.isEmpty && tags.isEmpty) {
       return Align(
         alignment: Alignment.topLeft,
         child: Padding(
@@ -181,7 +190,11 @@ class NoteListPane extends StatelessWidget {
             !model.ready
                 ? ''
                 : results != null
-                    ? 'No note has all of these words.'
+                    ? model.query.trim() == '#'
+                        ? 'No note has a tag yet. Write #idea in one, for example.'
+                        : model.query.contains('#')
+                            ? 'No note has all of these tags and words.'
+                            : 'No note has all of these words.'
                     : 'Notes you write show up here.',
             style: Type.body.copyWith(color: p.quiet),
           ),
@@ -191,18 +204,67 @@ class NoteListPane extends StatelessWidget {
     final scale = MediaQuery.textScalerOf(context);
     final height = 26 + scale.scale(14) * 1.4 + scale.scale(12.5) * 1.4;
     final now = DateTime.now();
+    Widget row(NoteSummary note) => _NoteRow(
+          note: note,
+          now: now,
+          selected: note.path == model.session?.note?.path,
+          onOpen: () => onOpen(note.path),
+          onDelete: () => model.delete(note.path),
+        );
+    if (tags.isNotEmpty) {
+      final short = max(40.0, scale.scale(14) * 2.2);
+      return ListView.builder(
+        key: const PageStorageKey('tags'),
+        padding: EdgeInsets.only(bottom: narrow ? 88 : 8),
+        itemExtentBuilder: (i, _) => i < tags.length ? short : height,
+        itemCount: tags.length + shown.length,
+        itemBuilder: (context, i) => i < tags.length
+            ? _TagRow(tag: tags[i], onTap: () => onTag!(tags[i].name))
+            : row(shown[i - tags.length]),
+      );
+    }
     return ListView.builder(
       key: PageStorageKey(results == null ? 'all' : 'found'),
       padding: EdgeInsets.only(bottom: narrow ? 88 : 8),
       // One fixed height, so 10,000 notes scroll as easily as ten.
       itemExtent: height,
       itemCount: shown.length,
-      itemBuilder: (context, i) => _NoteRow(
-        note: shown[i],
-        now: now,
-        selected: shown[i].path == model.session?.note?.path,
-        onOpen: () => onOpen(shown[i].path),
-        onDelete: () => model.delete(shown[i].path),
+      itemBuilder: (context, i) => row(shown[i]),
+    );
+  }
+}
+
+/// A tag to search for.
+class _TagRow extends StatelessWidget {
+  const _TagRow({required this.tag, required this.onTap});
+
+  final NoteTag tag;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        hoverColor: p.hover,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text('#${tag.name}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Type.body.copyWith(color: p.accent)),
+              ),
+              const SizedBox(width: 8),
+              Text(tag.notes == 1 ? '1 note' : '${tag.notes} notes',
+                  style: Type.small.copyWith(color: p.quiet)),
+            ],
+          ),
+        ),
       ),
     );
   }

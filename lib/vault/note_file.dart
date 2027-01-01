@@ -75,6 +75,8 @@ final _ended = RegExp(r'[.!?:;,\u2026]$');
 
 final _prefix = RegExp(r'^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s*)?|\d{1,9}[.)]\s+)+');
 final _link = RegExp(r'!?\[([^\]]*)\]\([^)]*\)');
+/// A `|` inside of a table is `\u2223` by then, see [plainLine].
+final _noteLink = RegExp(r'\[\[(?:[^\[\]|\u2223]*[^\[\]|\u2223\s][^\[\]|\u2223]*[|\u2223])?([^\[\]]*[^\[\]\s][^\[\]]*)\]\]');
 final _marks = RegExp(r'\*\*|__|~~|`|(?<!\w)[*_]|[*_](?!\w)');
 final _bar = RegExp(r'(?<!\\)\|');
 final _noWords = RegExp(r'^[\s\-*_=`~#>|:]*$');
@@ -94,6 +96,7 @@ String plainLine(String line) {
   }
   return line
       .replaceFirst(_prefix, '')
+      .replaceAllMapped(_noteLink, (m) => m[1]!)
       .replaceAllMapped(_link, (m) => m[1]!)
       .replaceAll(_marks, '')
       .trim();

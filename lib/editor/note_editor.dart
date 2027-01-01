@@ -10,10 +10,9 @@ import 'package:material_ui/material_ui.dart';
 import 'flutter/paragraph_editable_text.dart' hide kMinInteractiveDimension;
 import 'markdown_controller.dart';
 import 'markdown_parser.dart';
+import 'suggestions.dart';
+import '../vault/note_links.dart';
 import '../vault/picture_name.dart';
-
-/// Where a link leads, and the text that shows it.
-typedef Link = ({int start, int end, String address});
 
 /// The writing area: a text field that stays fast in long notes.
 ///
@@ -33,6 +32,7 @@ class NoteEditor extends StatefulWidget {
     this.onOpenPicture,
     this.onAddPicture,
     this.onPaste,
+    this.suggest,
   });
 
   final MarkdownController controller;
@@ -43,11 +43,14 @@ class NoteEditor extends StatefulWidget {
   final bool autofocus;
   final ValueChanged<String>? onChanged;
 
-  /// Gets the address of a link that was tapped, or clicked with Ctrl.
-  final ValueChanged<String>? onOpenLink;
+  /// Gets a link or tag that was tapped, or clicked with Ctrl.
+  final ValueChanged<Link>? onOpenLink;
 
-  /// Gets the address of the link under the mouse, or null.
-  final ValueChanged<String?>? onHoverLink;
+  /// Gets the link or tag under the mouse, or null.
+  final ValueChanged<Link?>? onHoverLink;
+
+  /// Finds notes and tags while their names are typed.
+  final Suggest? suggest;
 
   /// Gets a picture that was tapped or clicked.
   final ValueChanged<PictureName>? onOpenPicture;
@@ -89,6 +92,18 @@ class _NoteEditorState extends State<NoteEditor>
     SemanticsBinding.instance.addSemanticsEnabledListener(_semanticsChanged);
     widget.controller.pictures?.addListener(_picturesChanged);
     widget.controller.onReveal = _reveal;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_focus.hasFocus) return;
+      final controller = widget.controller;
+      if (controller.selection.isValid || controller.text.isEmpty) {
+        // The note before had the focus already. So nothing changes that would connect
+        // this one with the keyboard.
+        editableTextKey.currentState?.requestKeyboard();
+      } else if (Theme.of(context).platform case TargetPlatform.android || TargetPlatform.iOS) {
+        // A note that a link led to is there to be read, without the keyboard over it.
+        _focus.unfocus();
+      }
+    });
   }
 
   void _reveal() => WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -198,13 +213,13 @@ class _NoteEditorState extends State<NoteEditor>
     if (touch ? widget.controller.showMarks : !_control) return false;
     final link = _linkAt(global);
     if (link == null) return false;
-    widget.onOpenLink!(link.address);
+    widget.onOpenLink!(link);
     return true;
   }
 
   void _hover(Offset? global) {
     final link = global == null ? null : _linkAt(global);
-    if (link?.address != _hovered?.address) widget.onHoverLink?.call(link?.address);
+    if (link != _hovered) widget.onHoverLink?.call(link);
     _hovered = link;
     final hand = link != null && _control || global != null && _pictureAt(global) != null;
     if (hand != _hand) setState(() => _hand = hand);
@@ -311,7 +326,7 @@ class _NoteEditorState extends State<NoteEditor>
             link: true,
             label: controller.text.substring(link.start, link.end),
             textDirection: direction,
-            onTap: () => widget.onOpenLink!(link.address),
+            onTap: () => widget.onOpenLink!(link),
           ));
         }
         at = link.end + 1;
@@ -330,10 +345,14 @@ class _NoteEditorState extends State<NoteEditor>
       buttonItems: [
         if (link != null && widget.onOpenLink != null)
           ContextMenuButtonItem(
-            label: 'Open link',
+            label: switch (link.kind) {
+              LinkKind.web => 'Open link',
+              LinkKind.note => 'Open note',
+              LinkKind.tag => 'Notes with this tag',
+            },
             onPressed: () {
               state.hideToolbar();
-              widget.onOpenLink!(link.address);
+              widget.onOpenLink!(link);
             },
           ),
         ...items,
@@ -355,7 +374,15 @@ class _NoteEditorState extends State<NoteEditor>
             },
           ),
         // A phone has them above its keyboard.
-        if (!_isTouch(Theme.of(context).platform))
+        if (!_isTouch(Theme.of(context).platform)) ...[
+          if (widget.suggest != null)
+            ContextMenuButtonItem(
+              label: 'Link to a note',
+              onPressed: () {
+                state.hideToolbar();
+                widget.controller.startLink();
+              },
+            ),
           for (final (:name, :run) in widget.controller.tableCommands)
             ContextMenuButtonItem(
               label: name,
@@ -364,6 +391,7 @@ class _NoteEditorState extends State<NoteEditor>
                 run();
               },
             ),
+        ],
       ],
     );
   }
@@ -417,7 +445,17 @@ class _NoteEditorState extends State<NoteEditor>
           const SingleActivator(LogicalKeyboardKey.keyI, control: true): () =>
               widget.controller.toggleMark(Mark.italic),
         },
-        child: Actions(actions: _actions, child: _editor(context, theme, selection, touch, cursor)),
+        child: Actions(
+          actions: _actions,
+          child: SuggestionHost(
+            controller: widget.controller,
+            focusNode: _focus,
+            scroll: _scroll,
+            editable: () => _render,
+            suggest: widget.suggest,
+            child: _editor(context, theme, selection, touch, cursor),
+          ),
+        ),
       ),
     );
   }

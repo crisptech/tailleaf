@@ -33,7 +33,14 @@ Future<void> randomSteps(int count, {int seed = const int.fromEnvironment('SEED'
     final must = <String>{};
     String word() {
       must.add('w$next');
-      return 'w${next++}';
+      final now = 'w${next++}';
+      // A note is full of links and tags, and they must survive like any other word.
+      return switch (next % 6) {
+        0 => '[[$now]]',
+        1 => '[[N1|$now]]',
+        2 => '#$now',
+        _ => now,
+      };
     }
 
     final wires = <Wire>[];

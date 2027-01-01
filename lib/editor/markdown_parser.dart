@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:typed_data';
 
 import '../vault/picture_name.dart';
@@ -30,6 +31,7 @@ abstract final class Mark {
   static const code = 8;
   static const strike = 16;
   static const link = 32;
+  static const tag = 64;
 }
 
 class MarkRun {
@@ -57,7 +59,8 @@ class MarkRun {
 
 /// Two marks that belong together, such as the `**` on both sides of a word.
 class MarkPair {
-  const MarkPair(this.start, this.openEnd, this.closeStart, this.end, this.flags);
+  const MarkPair(this.start, this.openEnd, this.closeStart, this.end, this.flags,
+      {this.isNote = false});
 
   final int start;
   final int openEnd;
@@ -65,8 +68,19 @@ class MarkPair {
   final int end;
   final int flags;
 
-  MarkPair shifted(int by) =>
-      MarkPair(start + by, openEnd + by, closeStart + by, end + by, flags);
+  /// It is `[[name]]` or `[[name|text that shows]]`, a link to another note.
+  final bool isNote;
+
+  /// Whether a link to a note shows another text than the name it leads to.
+  bool get hasOwnText => openEnd > start + 2;
+
+  /// The name that a link to a note leads to. [text] is what the places are in.
+  String nameIn(String text) => hasOwnText
+      ? text.substring(start + 2, openEnd - (text.codeUnitAt(openEnd - 2) == 0x5C ? 2 : 1)).trim()
+      : text.substring(openEnd, closeStart).trim();
+
+  MarkPair shifted(int by) => MarkPair(
+      start + by, openEnd + by, closeStart + by, end + by, flags, isNote: isNote);
 }
 
 /// How a column of a table is written.
@@ -149,6 +163,22 @@ class ParsedLine {
   final String? context;
 
   bool get isTable => context != null;
+}
+
+final _tag = RegExp(r'#[\p{L}\p{M}\p{N}_/-]+', unicode: true);
+final _letter = RegExp(r'\p{L}', unicode: true);
+
+/// Where the tag ends that the `#` at [at] begins, or [at] if that is none. `#1` and
+/// `# ` are none.
+int tagEnd(String text, int at) {
+  final found = _tag.matchAsPrefix(text, at)?[0];
+  if (found == null || !_letter.hasMatch(found)) return at;
+  var length = found.length;
+  // These belong to the sentence.
+  while ('-/'.contains(found[length - 1])) {
+    length--;
+  }
+  return at + length;
 }
 
 final _fence = RegExp(r' {0,3}(`{3,}|~{3,})');
@@ -403,6 +433,9 @@ class _Inline {
   static const _underscore = 0x5F;
   static const _tilde = 0x7E;
   static const _openBracket = 0x5B;
+  static const _closeBracket = 0x5D;
+  static const _bar = 0x7C;
+  static const _hash = 0x23;
   static const _h = 0x68;
 
   void _fill(int from, int to, int value) => flags.fillRange(from, to, value);
@@ -445,6 +478,13 @@ class _Inline {
           i = next > i ? next : i + n;
           continue;
         case _openBracket:
+          if (active & Mark.link == 0) {
+            final next = _note(i, to, active);
+            if (next > i) {
+              i = next;
+              continue;
+            }
+          }
           if (active & Mark.link == 0 && !unclosed.contains(c)) {
             final middle = text.indexOf('](', i + 1);
             if (middle < 0 || middle >= to) {
@@ -468,6 +508,16 @@ class _Inline {
               }
             }
           }
+        case _hash:
+          if (active & Mark.link == 0 &&
+              (i == from || _isSpace(text.codeUnitAt(i - 1)) || text.codeUnitAt(i - 1) == 0x28)) {
+            final end = min(tagEnd(text, i), to);
+            if (end > i) {
+              _fill(i, end, active | Mark.tag);
+              i = end;
+              continue;
+            }
+          }
         case _h:
           if (active & Mark.link == 0 &&
               (text.startsWith('https://', i) || text.startsWith('http://', i))) {
@@ -486,6 +536,36 @@ class _Inline {
       }
       i++;
     }
+  }
+
+  /// Handles `[[name]]` and `[[name|text]]`. Returns where to go on, or [i] if it is
+  /// neither. Nothing inside is Markdown, because names are full of `_`.
+  int _note(int i, int to, int active) {
+    if (i + 1 >= to || text.codeUnitAt(i + 1) != _openBracket) return i;
+    var bar = -1;
+    var end = i + 2;
+    // Ends at the next bracket, so a line of them is not looked at again and again.
+    for (; end < to; end++) {
+      final c = text.codeUnitAt(end);
+      if (c == _openBracket || c == _closeBracket) break;
+      if (c == _bar && bar < 0) bar = end;
+    }
+    if (end + 1 >= to || !text.startsWith(']]', end)) return i;
+    final escaped = bar > 0 && text.codeUnitAt(bar - 1) == _backslash;
+    if (text.substring(i + 2, bar < 0 ? end : bar - (escaped ? 1 : 0)).trim().isEmpty) return i;
+    if (bar >= 0 && text.substring(bar + 1, end).trim().isEmpty) return i;
+    final open = bar < 0 ? i + 2 : bar + 1;
+    _fill(i, open, active | Mark.marker);
+    _fill(open, end, active | Mark.link);
+    // In a table every `|` has one.
+    for (var at = open; at + 1 < end; at++) {
+      if (text.codeUnitAt(at) == _backslash && text.codeUnitAt(at + 1) == _bar) {
+        _fill(at, at + 1, active | Mark.marker);
+      }
+    }
+    _fill(end, end + 2, active | Mark.marker);
+    pairs.add(MarkPair(i, open, end, end + 2, Mark.link, isNote: true));
+    return end + 2;
   }
 
   /// Handles `*`, `_` and `~` runs. Returns where to go on, or [i] if the run

@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import '../vault/note_links.dart';
 import '../vault/picture_name.dart';
 import 'markdown_parser.dart';
 
@@ -264,11 +265,50 @@ class NoteLines {
     final backwards = before.extentOffset >= end;
     final inTable = _editTable(start, end, added, backwards, after);
     if (inTable != null) return inTable;
+    if (added.isNotEmpty && _insideNote(start, end)) {
+      final (lines, from, to) = _withNames(start, end);
+      if (added == '\n' && start == end) return lines._enter(from, after);
+      return added.contains(_endsName)
+          ? lines._rewrite(from, to, added, _Repair.plain)
+          : lines._replace(from, to, added);
+    }
     if (added.isEmpty) return _delete(start, end, backwards);
     if (start == end) return added == '\n' ? _enter(start, after) : _insert(start, added, after);
     // Autocorrection inside a word: nothing hidden is involved.
     if (!_touchesHidden(start, end) && !_reveals(start, end, added, after.text)) return after;
     return _replace(start, end, added);
+  }
+
+  /// What cannot be inside of `[[name]]`.
+  static final _endsName = RegExp(r'[\[\]\n]');
+
+  /// Whether an edit changes the text that a link to a note shows, but leaves some.
+  bool _insideNote(int start, int end) => {lineAt(start), lineAt(end)}.any((line) =>
+      parsed[line].pairs.any((pair) => pair.isNote && _cutsInto(pair, line, start, end)));
+
+  bool _cutsInto(MarkPair pair, int line, int start, int end) {
+    final from = starts[line] + pair.openEnd, to = starts[line] + pair.closeStart;
+    return start < to && end > from && (start > from || end < to);
+  }
+
+  /// The same text, in which the links to notes that an edit cuts into keep their name
+  /// apart from what they show. So changing that text never changes where they lead.
+  /// Also says where [start] and [end] are then.
+  (NoteLines, int, int) _withNames(int start, int end) {
+    var changed = text;
+    var from = start, to = end;
+    for (final line in {lineAt(end), lineAt(start)}) {
+      for (final pair in parsed[line].pairs.reversed) {
+        if (!pair.isNote || pair.hasOwnText || !_cutsInto(pair, line, start, end)) continue;
+        final at = starts[line] + pair.openEnd;
+        final name = '${pair.shifted(starts[line]).nameIn(text)}${_isCell ? r'\' : ''}|';
+        changed = changed.replaceRange(at, at, name);
+        if (at <= start) from += name.length;
+        to += name.length;
+      }
+    }
+    if (identical(changed, text)) return (this, start, end);
+    return (_isCell ? NoteLines._cell(changed) : NoteLines.of(changed, draft: draft), from, to);
   }
 
   /// [offset], or [side] if it is inside a picture.
@@ -405,6 +445,8 @@ class NoteLines {
   }
 
   TextEditingValue _replace(int start, int end, String added) {
+    final (named, from, to) = _withNames(start, end);
+    if (named != this) return named._replace(from, to, added);
     // Text joined to the end of another line leaves its `# ` or `- ` behind.
     final first = lineAt(start), last = lineAt(end);
     if (last > first && start > starts[first] && !_isPicture(first) && !_isPicture(last)) {
@@ -532,6 +574,8 @@ class NoteLines {
         case _Repair.none:
           break;
         case _Repair.stars:
+          // An address may have a `_`, and so may the name of a note.
+          if (p.flags == Mark.link) break;
           // `_` does not work next to a letter, `*` does.
           open = open.replaceAll('_', '*');
           close = close.replaceAll('_', '*');
@@ -770,28 +814,42 @@ class NoteLines {
   /// What a person sees of [line].
   String visible(int line) => _visible(line, starts[line], endOf(line), true);
 
-  /// The link at [offset]: the text that shows it, and where it leads.
-  ({int start, int end, String address})? linkAt(int offset) {
+  /// The link or tag at [offset]: the text that shows it, and where it leads.
+  Link? linkAt(int offset) {
     final line = lineAt(offset);
     final start = starts[line];
     final at = offset - start;
     for (final pair in parsed[line].pairs) {
       if (pair.flags != Mark.link || at < pair.start || at > pair.end) continue;
+      if (pair.isNote) {
+        return (
+          start: start + pair.openEnd,
+          end: start + pair.closeStart,
+          address: pair.shifted(start).nameIn(text),
+          kind: LinkKind.note,
+        );
+      }
       // Between `](` and `)`, without a title in quotes.
       final inside = text.substring(start + pair.closeStart + 2, start + pair.end - 1).trim();
-      final address = inside.split(RegExp(r'\s')).first;
+      final address =
+          inside.split(RegExp(r'\s')).first.replaceAll(RegExp('^<|>\$'), '');
+      final note = noteAt(address);
       return (
         start: start + pair.openEnd,
         end: start + pair.closeStart,
-        address: address.replaceAll(RegExp('^<|>\$'), ''),
+        address: note ?? address,
+        kind: note == null ? LinkKind.web : LinkKind.note,
       );
     }
     for (final run in parsed[line].runs) {
-      if (!run.has(Mark.link) || run.has(Mark.marker) || at < run.start || at > run.end) continue;
+      if (!run.has(Mark.link | Mark.tag) || run.has(Mark.marker)) continue;
+      if (at < run.start || at > run.end) continue;
+      final isTag = run.has(Mark.tag);
       return (
         start: start + run.start,
         end: start + run.end,
-        address: text.substring(start + run.start, start + run.end),
+        address: text.substring(start + run.start + (isTag ? 1 : 0), start + run.end),
+        kind: isTag ? LinkKind.tag : LinkKind.web,
       );
     }
     return null;
@@ -936,7 +994,9 @@ class NoteLines {
     }
     for (final pair in pairs) {
       // Marks may lie inside each other but must not cross.
-      if (pair.start < b && pair.end > a && !(pair.openEnd <= a && pair.closeStart >= b)) {
+      if (pair.start < b &&
+          pair.end > a &&
+          (pair.isNote || !(pair.openEnd <= a && pair.closeStart >= b))) {
         a = min(a, pair.start);
         b = max(b, pair.end);
       }

@@ -85,10 +85,10 @@ void main() {
     await service.stop();
   }
 
-  Future<void> until(FutureOr<bool> Function() done, String what) async {
+  Future<void> until(FutureOr<bool> Function() done, String what, {int seconds = 15}) async {
     final watch = Stopwatch()..start();
     while (!await done()) {
-      if (watch.elapsed > const Duration(seconds: 15)) fail('Waited too long: $what');
+      if (watch.elapsed > Duration(seconds: seconds)) fail('Waited too long: $what');
       await Future<void>.delayed(const Duration(milliseconds: 3));
     }
   }
@@ -716,12 +716,13 @@ void main() {
     final phone = await start('Phone', mobile: true);
     final watch = Stopwatch()..start();
     await pair(pc, phone);
-    await until(() async => (await phone.list()).length == 1000, '1,000 notes');
+    // 8 s on a quiet PC, twice that next to other tests and a game.
+    await until(() async => (await phone.list()).length == 1000, '1,000 notes', seconds: 40);
     await until(
         () async => [pc, phone].every((s) =>
             s.sync!.state!.left == 0 && s.sync!.state!.anyConnected && !s.sync!.state!.comparing),
         'both say that they are in sync');
     // ignore: avoid_print
     print('1,000 notes in ${watch.elapsedMilliseconds} ms');
-  });
+  }, timeout: const Timeout(Duration(minutes: 1)));
 }

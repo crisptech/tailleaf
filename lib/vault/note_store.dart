@@ -12,6 +12,12 @@ abstract interface class NoteStore {
   Future<List<NoteSummary>> list();
   Future<List<NoteSummary>> search(String query);
 
+  /// The notes that link to the one at [path], the last changed first.
+  Future<List<NoteSummary>> linkedFrom(String path);
+
+  /// All tags, the most used first.
+  Future<List<NoteTag>> tags();
+
   /// Compares the files with the index. True if anything changed.
   Future<bool> refresh();
   Future<OpenNote> open(String path);

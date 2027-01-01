@@ -178,6 +178,9 @@ class VaultService implements NoteStore {
   // Static helpers, so that the closures sent over hold only their arguments.
   static List<NoteSummary> Function(Vault) _search(String query) =>
       (vault) => vault.search(query);
+  static List<NoteSummary> Function(Vault) _linkedFrom(String path) =>
+      (vault) => vault.linkedFrom(path);
+  static List<NoteTag> _tags(Vault vault) => vault.tags();
   static OpenNote Function(Vault) _open(String path) => (vault) => vault.open(path);
   static OpenNote Function(Vault) _create(String text) => (vault) => vault.create(text);
   static SaveResult Function(Vault) _save(OpenNote note, String text) =>
@@ -225,6 +228,10 @@ class VaultService implements NoteStore {
   Future<List<TrashedNote>> trash() => _call(_trash);
   @override
   Future<List<NoteSummary>> search(String query) => _call(_search(query));
+  @override
+  Future<List<NoteSummary>> linkedFrom(String path) => _call(_linkedFrom(path));
+  @override
+  Future<List<NoteTag>> tags() => _call(_tags);
   @override
   Future<bool> refresh() => _call(_refresh);
   @override

@@ -215,6 +215,42 @@ Medians of 5 rounds in turns, in ms. Typing is the 95th percentile of a frame.
   memory (53 MB), 31.7 MB on the disk against 31.4 MB.
 - Again: `bench/editor_frames.dart` with `TAILLEAF_BENCH_TABLES=yes`.
 
+## Links and tags, 2027-01-01
+
+Windows, release build, 10,000 made-up notes with three links and two tags each, and one note that all others link to. In ms,
+the worse of two runs. A game was running on the same PC (about 40% busy), so a quiet PC should be faster.
+
+| | Median | 95th percentile |
+|---|---|---|
+| List of notes while typing a link, per key | 0.06 | 1.5 |
+| List of tags while typing one, per key | 0.01 | 0.01 |
+| The same, once after a note changed | 6.8 | 9.0 |
+| Linked from | 0.21 | 0.45 |
+| Linked from, for the note with 9,999 links to it | 53 | 66 |
+| All notes with a tag | 0.63 | 4.6 |
+| A tag and a common word | 37 | 44 |
+| The same word alone, as in 0.9.0 | 67 | 85 |
+| Changing the index of 0.9.0, once | 1,222 | 1,226 |
+
+Typing in a 100 KB note, medians of 8 rounds in turns, 95th percentile of a frame in ms:
+
+| | Opening | Start | Middle | End | Scrolling |
+|---|---|---|---|---|---|
+| 0.9.0 | 162 | 3.0 | 2.8 | 3.0 | 1.9 |
+| 0.10.0 | 160 | 3.1 | 3.0 | 3.0 | 1.9 |
+| 0.10.0, 15 of 100 longer words are links or tags | 204 | 3.5 | 3.3 | 3.3 | 2.2 |
+
+- Start with 1,000 notes, 20 pairs in turns with 0.9.0: 3 ms earlier in the median of the pairs, 78 ms less processor time,
+  0.4 MB more memory (63 MB), 31.9 MB on the disk against 31.7 MB.
+- 20,000 random edits in tables with links and tags lost no letter.
+- Sync with links and tags in the notes: 80 random runs with two and three devices, 2,491 edits, 1,454 cut connections,
+  0 words lost.
+- 0.9.0 and this version edited the same lines with links at the same time, each once as the computer and once as the
+  phone: 240 of 240 words on both, and the notes are the same.
+- After links and tags were used in a private folder, no file of the app had any of them in it.
+- Not measured: a real phone and its keyboard. In the Android emulator it was only looked at.
+- Again: `bench/link_speed.dart`, and `bench/editor_frames.dart` with `TAILLEAF_BENCH_LINKS=yes`.
+
 ## Private folder, 2027-01-01
 
 - Sync of the sealed notes: 1,002 random runs with two and three devices, 25,208 edits, devices locked and unlocked at random,

@@ -176,7 +176,8 @@ void main() {
   const prefixes = ['', '', '', '# ', '### ', '- ', '  - ', '- [ ] ', '- [x] ', '1. ', '> '];
   const pieces = [
     'ab', 'c', 'de fg', '😀', '**hi**', '*j k*', '_lm_', '`no`', '~~pq~~', '[rs](http://t.u)', //
-    '***v***', '**w *x* y**', '*z **a***',
+    '***v***', '**w *x* y**', '*z **a***', '[[b_c d]]', '[[e_f|g h_i]]', '**[[j k]]**', '#lm', //
+    '[n](o_p.md)',
   ];
 
   String note(Random random, {required bool blocks}) => [
@@ -261,8 +262,8 @@ void main() {
           hands.type(added);
           expected = plain.replaceRange(from, to, added);
         }
-        // Spaces may end up as part of a prefix, which is hidden.
-        String tight(String text) => text.replaceAll(' ', '');
+        // Spaces may end up as part of a prefix, which is hidden. So may the `#` of a tag.
+        String tight(String text) => text.replaceAll(RegExp('[ #]'), '');
         final after = hands.editor.value;
         expect(tight(seen(after.text)), tight(expected),
             reason: '$what "$added" in "${show(before)}" gave "${show(after)}"');

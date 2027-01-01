@@ -82,6 +82,7 @@ class MarkdownStyles extends ThemeExtension<MarkdownStyles> {
         decorationColor: accent,
       );
     }
+    if (run.has(Mark.tag)) style = style.copyWith(color: accent);
     if (run.has(Mark.marker)) {
       style = style.copyWith(color: marker, decoration: TextDecoration.none);
     }
@@ -275,6 +276,14 @@ class MarkdownController extends TextEditingController {
       _lastEdit = _edited(before, after);
 
   TextEditingValue _edited(TextEditingValue before, TextEditingValue after) {
+    if (before.selection.isCollapsed &&
+        after.text.length == before.text.length + 1 &&
+        after.selection.isCollapsed &&
+        after.selection.extentOffset == before.selection.extentOffset + 1 &&
+        after.text.codeUnitAt(before.selection.extentOffset) == 0x0A &&
+        (onLineBreak?.call() ?? false)) {
+      return before;
+    }
     if (_showMarks || restoring || before.text == after.text) return after;
     final lines = _linesOf(before.text);
     if (_writing != 0 && before.selection.isCollapsed) {
@@ -302,6 +311,38 @@ class MarkdownController extends TextEditingController {
     }
     return lines.edit(before.selection, after);
   }
+
+  /// Whether the text is what a person just typed, and not from a command or from
+  /// another device.
+  bool get wasTyped => text == _lastEdit?.text;
+
+  /// Set by the list of suggestions: called when a line break is typed. True if it was
+  /// used for something else.
+  bool Function()? onLineBreak;
+
+  /// Begins a link to a note, as typing `[[` does. Words that are selected on one line
+  /// become what is searched for.
+  void startLink() {
+    var at = selection;
+    if (!at.isValid) return;
+    final chosen = at.textInside(text);
+    if (chosen.contains(RegExp(r'[\n*_~`\[\]()\\|#]')) || chosen.length > 80) {
+      at = TextSelection.collapsed(offset: at.end);
+    }
+    if (!lines.canWriteAt(TextSelection.collapsed(offset: at.start))) return;
+    final next = TextEditingValue(
+      text: text.replaceRange(at.start, at.start, '[['),
+      selection: TextSelection.collapsed(offset: at.end + 2),
+    );
+    _lastEdit = next;
+    _command(next);
+  }
+
+  /// Puts [markdown] in the place of what was typed from [start] to [end].
+  void complete(int start, int end, String markdown) => _command(TextEditingValue(
+        text: text.replaceRange(start, end, markdown),
+        selection: TextSelection.collapsed(offset: start + markdown.length),
+      ));
 
   /// Makes the selection or the word at the cursor bold or italic. With neither,
   /// it switches the mark on or off for what is typed next.

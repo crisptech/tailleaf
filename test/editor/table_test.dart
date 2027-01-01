@@ -302,7 +302,8 @@ void main() {
     });
   });
 
-  const words = ['a', 'bc', 'd e', '**f**', '`g`', 'h\\|i', '[j](http://k.l)', '', '', '*m* n'];
+  const words = ['a', 'bc', 'd e', '**f**', '`g`', 'h\\|i', '[j](http://k.l)', '', '', '*m* n',
+    '[[o p]]', r'[[q\|r s]]', '#t'];
   String note(Random random) {
     final out = StringBuffer();
     final blocks = 1 + random.nextInt(4);
@@ -370,8 +371,16 @@ void main() {
 
   test('random edits lose no letter and break no table (20,000)', () {
     final random = Random(seed + 11);
-    String letters(String text) =>
-        (text.replaceAll(RegExp('[^a-zA-Z]'), '').split('')..sort()).join();
+    // Without the names that links to notes lead to, if they show something else.
+    final names = RegExp(r'(?<!\\)\[\[[^\[\]|]*\\?\|(?=[^\[\]]*\]\])');
+    String letters(String text) => (text
+            .replaceAll(names, '[[')
+            .replaceAll(RegExp('[^a-zA-Z]'), '')
+            .split('')
+          ..sort())
+        .join();
+    int hidden(String text) =>
+        text.replaceAll(RegExp('[^a-zA-Z]'), '').length - letters(text).length;
     String shape(String text) => tables(text).map((t) => t.map((r) => r.length)).join(' ');
     for (var i = 0; i < 4000; i++) {
       final hands = Hands(
@@ -415,7 +424,10 @@ void main() {
         // The address of a link goes with the last letter of its text.
         final was = letters(text).length;
         final spare = text.contains('](') && (what < 2 || !s.isCollapsed) ? 'httpkl'.length * 9 : 0;
-        expect(kept.length, inInclusiveRange(was - gone - spare, was + came), reason: reason);
+        // The name of a link that became normal text can be read again.
+        final shown = max(0, hidden(text) - hidden(after.text));
+        expect(kept.length, inInclusiveRange(was - gone - spare, was + came + shown),
+            reason: reason);
         if (inTable && what != 5 && !(what < 2 && s.isCollapsed)) {
           expect(shape(after.text), shape(text), reason: reason);
         }

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0 (2027-01-01)
+
+- Links between notes. Type `[[` and pick a note from the list, or press the new link button above the phone's keyboard. Tap the link
+  to open the note (Ctrl+click on Windows), and go **Back** with the button at the top, Alt+Left or Android's Back. A link to a
+  note that does not exist yet begins one with that title.
+- **Linked from**: if other notes link to the open one, a button at the top says how many, and lists them.
+- Tags. Write `#recipe` in a note, tap it to see all notes with it, or type `#` in the search box to list all your tags.
+  `#recipe cake` finds the notes with that tag and that word. See [Links and tags](README.md#links-and-tags) for what they
+  do not do.
+- Moving a note into the private folder tells you first if other notes link to it. Nothing outside ever shows the
+  links and tags inside.
+- With 10,000 notes, the lists and "Linked from" need under 1 ms, and the first start after the update takes about 1.2 s longer,
+  once. Typing and starting are as fast as in 0.9.0. 20,000 random edits lost no letter, and 80 random runs of sync no word.
+- Fixed: after Ctrl+N with the cursor in another note, you had to click before you could type.
+
 ## 0.9.0 (2027-01-01)
 
 - Tables look like tables: borders, a bold first row, aligned columns, and text that wraps in its cell. Type straight

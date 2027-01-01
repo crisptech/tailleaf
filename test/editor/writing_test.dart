@@ -184,7 +184,7 @@ void main() {
                 controller: controller,
                 style: Type.editor,
                 autofocus: true,
-                onOpenLink: opened.add,
+                onOpenLink: (link) => opened.add(link.address),
               ),
             ),
             FormatBar(controller: controller),

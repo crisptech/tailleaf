@@ -9,6 +9,7 @@ import 'key_file.dart';
 import 'note_file.dart';
 import 'note_files.dart';
 import 'note_index.dart';
+import 'note_links.dart';
 import 'picture_name.dart';
 import 'pictures.dart';
 import 'sealed_files.dart';
@@ -126,6 +127,11 @@ class Vault {
   List<NoteSummary> list() => _index.all();
 
   List<NoteSummary> search(String query) => _index.search(query);
+
+  /// The notes that link to the one at [path].
+  List<NoteSummary> linkedFrom(String path) => _index.linkedFrom(_follow(path));
+
+  List<NoteTag> tags() => _index.tags();
 
   /// The note that was open last. Only for encrypted notes: its name must not
   /// stand in the settings then.
@@ -317,8 +323,10 @@ class Vault {
     if (now != note.path) return OpenNote(path: now, content: note.content, hash: note.hash);
     final base = p.posix.basenameWithoutExtension(note.path);
     if (!RegExp(r'^Untitled( \d+)?$').hasMatch(base)) return note;
-    final name = fileNameFor(describe(note.content.text, 'Untitled').title);
+    var name = fileNameFor(describe(note.content.text, 'Untitled').title);
     if (name == 'Untitled') return note;
+    // It may begin with a link to a note that does not exist yet, and must not take its name.
+    if (mentionsIn(note.content.text).links.contains(keyOf(name))) name = '$name note';
     final folder = p.posix.dirname(note.path);
     final path = _claim(folder == '.' ? '' : folder, name);
     try {

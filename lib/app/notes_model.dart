@@ -5,9 +5,11 @@ import 'package:flutter/widgets.dart';
 
 import '../editor/markdown_controller.dart';
 import '../editor/picture_cache.dart';
+import '../editor/suggestions.dart';
 import '../sync/merge.dart';
 import '../vault/note_file.dart';
 import '../vault/note_index.dart';
+import '../vault/note_links.dart';
 import '../vault/note_store.dart';
 import '../vault/picture_name.dart';
 import '../vault/vault.dart';
@@ -20,7 +22,23 @@ class EditSession {
           text: note?.content.text ?? '',
           showMarks: showMarks,
           pictures: pictures,
-        );
+        ),
+        _start = '';
+
+  /// A note that a link leads to, but that does not exist yet. It gets a file once more
+  /// than [title] is in it.
+  EditSession.called(String title, {bool showMarks = false, PictureCache? pictures})
+      : startedEmpty = true,
+        _start = '# $title\n',
+        controller = MarkdownController(showMarks: showMarks, pictures: pictures) {
+    controller.value = TextEditingValue(
+      text: _start,
+      selection: TextSelection.collapsed(offset: _start.length),
+    );
+  }
+
+  /// What was there before anything was typed.
+  final String _start;
 
   OpenNote? note;
   final MarkdownController controller;
@@ -28,7 +46,7 @@ class EditSession {
   /// A note begun here is thrown away again if it is left empty.
   final bool startedEmpty;
 
-  bool get dirty => controller.text != (note?.content.text ?? '');
+  bool get dirty => controller.text != (note?.content.text ?? _start);
 }
 
 /// The notes and the one being edited.
@@ -129,6 +147,147 @@ class NotesModel extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  // ----------------------------------------------------------- links and tags
+
+  /// The notes that link to the open one.
+  List<NoteSummary> linkedFrom = const [];
+  int _looks = 0;
+
+  Future<void> _lookForLinks() async {
+    final turn = ++_looks;
+    final path = session?.note?.path;
+    List<NoteSummary> found = const [];
+    try {
+      if (path != null) found = await _store.linkedFrom(path);
+    } on VaultException {
+      // The next change looks again.
+    }
+    if (turn != _looks || _disposed || found.isEmpty && linkedFrom.isEmpty) return;
+    linkedFrom = found;
+    _changed();
+  }
+
+  /// The titles of the other notes that link to one at [paths].
+  Future<List<String>> linkingTo(Iterable<String> paths) async {
+    final found = <String, String>{};
+    for (final path in paths) {
+      for (final note in await _store.linkedFrom(path)) {
+        if (!paths.contains(note.path)) found[note.path] = note.title;
+      }
+    }
+    return [...found.values];
+  }
+
+  Iterable<Named> get _named =>
+      notes.map((note) => (path: note.path, title: note.title));
+
+  /// Whether there is a note for a link to [name].
+  bool knows(String name) => noteCalled(name, _named, from: session?.note?.path) != null;
+
+  /// The notes that links led through to the open one.
+  final _trail = <String>[];
+  bool get canGoBack => _trail.isNotEmpty;
+
+  /// Opens the note that a link in the open one leads to, or begins it.
+  Future<void> follow(String name) => _go(() {
+        final own = session?.note?.path;
+        final found = noteCalled(name, _named, from: own);
+        if (found != null) return found.path == own ? null : _show(found.path);
+        final title = name.split(RegExp(r'[/\\]')).last.trim();
+        _use(EditSession.called(title, showMarks: _showMarks, pictures: pictures));
+      });
+
+  /// Opens another note, from which [goBack] returns to this one.
+  Future<void> visit(String path) => _go(() => _show(path));
+
+  Future<void> _go(FutureOr<void> Function() open) {
+    final turn = ++_opens;
+    return _inOrder(() async {
+      if (turn != _opens || !await _leave()) return;
+      final before = session;
+      // Leaving may have given it a name.
+      final path = before?.note?.path;
+      await open();
+      if (path == null || session == before) return;
+      _trail.add(path);
+      _changed();
+    });
+  }
+
+  Future<void> goBack() {
+    final turn = ++_opens;
+    return _inOrder(() async {
+      if (turn != _opens || _trail.isEmpty || !await _leave()) return;
+      final before = session;
+      final path = _trail.removeLast();
+      await _show(path);
+      // It may be gone. Then nothing changes but the way back.
+      if (session == before) _changed();
+    });
+  }
+
+  /// How many suggestions there are at most.
+  static const _offered = 6;
+
+  /// The titles in small letters, for [_lowerOf]. Made once for each list of notes.
+  List<String> _lower = const [];
+  List<NoteSummary>? _lowerOf;
+
+  /// Finds notes or tags for what is being typed.
+  FutureOr<List<Suggestion>> suggest(LinkKind kind, String query) =>
+      kind == LinkKind.tag ? _suggestTags(query) : _suggestNotes(query);
+
+  List<Suggestion> _suggestNotes(String query) {
+    if (!identical(_lowerOf, notes)) {
+      _lowerOf = notes;
+      _lower = [for (final note in notes) note.title.toLowerCase()];
+    }
+    final wanted = query.trim().toLowerCase();
+    final own = session?.note?.path;
+    final ranks = [<NoteSummary>[], <NoteSummary>[], <NoteSummary>[]];
+    var exists = wanted.isEmpty;
+    for (var i = 0; i < _lower.length && ranks[0].length < _offered; i++) {
+      if (notes[i].path == own) continue;
+      final title = _lower[i];
+      final at = title.indexOf(wanted);
+      if (at < 0) continue;
+      final rank = at == 0 ? 0 : title.contains(' $wanted') ? 1 : 2;
+      if (ranks[rank].length < _offered) ranks[rank].add(notes[i]);
+    }
+    final found = ranks.expand((rank) => rank).take(_offered).toList();
+    exists = exists || found.any((note) => note.title.toLowerCase() == wanted);
+    final fresh = exists ? null : linkToNew(query);
+    return [
+      for (final note in found.take(fresh == null ? _offered : _offered - 1))
+        Suggestion(
+          note.title,
+          ({required inTable}) =>
+              linkTo((path: note.path, title: note.title), _named, inTable: inTable),
+          detail: found.where((other) => other.title == note.title).length > 1
+              ? note.path.substring(0, note.path.length - 3)
+              : note.path.contains('/')
+                  ? note.path.substring(0, note.path.lastIndexOf('/'))
+                  : '',
+        ),
+      if (fresh != null)
+        Suggestion('New note "${query.trim()}"', ({required inTable}) => fresh, isNew: true),
+    ];
+  }
+
+  Future<List<Suggestion>> _suggestTags(String query) async {
+    final wanted = query.toLowerCase();
+    return [
+      for (final tag in _tagsFor(await _store.tags(), wanted)
+          .where((tag) => tag.name.toLowerCase() != wanted)
+          .take(_offered))
+        Suggestion('#${tag.name}', ({required inTable}) => '#${tag.name}',
+            detail: tag.notes == 1 ? '1 note' : '${tag.notes} notes'),
+    ];
+  }
+
+  static Iterable<NoteTag> _tagsFor(List<NoteTag> all, String start) =>
+      all.where((tag) => tag.name.toLowerCase().startsWith(start));
+
   void _say(String text, {VoidCallback? undo}) {
     if (!_disposed) messages.add(Message(text, undo: undo));
   }
@@ -159,8 +318,9 @@ class NotesModel extends ChangeNotifier {
 
   Future<void> _reload() async {
     notes = await _store.list();
-    if (query.trim().isNotEmpty) results = await _store.search(query);
+    if (query.trim().isNotEmpty) await _find(query);
     _changed();
+    unawaited(_lookForLinks());
   }
 
   // ------------------------------------------------------------------ search
@@ -170,13 +330,28 @@ class NotesModel extends ChangeNotifier {
     final turn = ++_searches;
     if (text.trim().isEmpty) {
       results = null;
+      tags = const [];
       _changed();
       return;
     }
+    if (await _find(text, () => turn == _searches)) _changed();
+  }
+
+  /// The tags to choose from while one is typed in the search.
+  List<NoteTag> tags = const [];
+
+  Future<bool> _find(String text, [bool Function()? isWanted]) async {
     final found = await _store.search(text);
-    if (turn != _searches) return;
+    final open = TagQuery.openIn(text);
+    final offered = open == null
+        ? const <NoteTag>[]
+        : _tagsFor(await _store.tags(), open).toList();
+    if (!(isWanted?.call() ?? text == query)) return false;
     results = found;
-    _changed();
+    // The one that stands there already is no choice.
+    final isDone = offered.length == 1 && offered.single.name.toLowerCase() == open;
+    tags = isDone ? const [] : offered;
+    return true;
   }
 
   // -------------------------------------------------------------------- open
@@ -188,7 +363,9 @@ class NotesModel extends ChangeNotifier {
     _lastText = next?.controller.text ?? '';
     next?.controller.addListener(_textChanged);
     saveError = null;
+    linkedFrom = const [];
     _changed();
+    unawaited(_lookForLinks());
     // The editor still holds the old controller until the next frame.
     if (old != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => old.controller.dispose());
@@ -200,6 +377,7 @@ class NotesModel extends ChangeNotifier {
     return _inOrder(() async {
       if (turn != _opens || session?.note?.path == path) return;
       if (!await _leave()) return;
+      _trail.clear();
       await _show(path);
     });
   }
@@ -218,8 +396,9 @@ class NotesModel extends ChangeNotifier {
     _opens++;
     return _inOrder(() async {
       final current = session;
-      if (current != null && current.note == null && !current.dirty) return;
+      if (current != null && current.note == null && current.controller.text.isEmpty) return;
       if (await _leave()) {
+        _trail.clear();
         _use(EditSession(null, showMarks: _showMarks, pictures: pictures));
       }
     });
@@ -231,6 +410,7 @@ class NotesModel extends ChangeNotifier {
     _opens++;
     return _inOrder(() async {
       if (!await _leave()) return false;
+      _trail.clear();
       _use(null);
       return true;
     });

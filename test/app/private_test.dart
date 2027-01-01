@@ -21,6 +21,7 @@ import 'package:tailleaf/sync/sync_state.dart';
 import 'package:tailleaf/vault/boxes.dart';
 import 'package:tailleaf/vault/key_file.dart';
 import 'package:tailleaf/vault/note_store.dart';
+import 'package:tailleaf/vault/note_links.dart';
 import 'package:tailleaf/vault/vault.dart';
 
 import 'direct_store.dart';
@@ -314,6 +315,64 @@ void main() {
     await close(tester);
     expect(readable(['zanzibar', 'quokka']), isEmpty);
     expect(readable(['bread']), isNotEmpty, reason: 'the search itself works');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('a note that others link to says so before it moves', (tester) async {
+    make();
+    File(p.join(settings.folder, 'Shop.md')).writeAsStringSync('# Shop\n[[Milk]] #secrettag');
+    await start(tester);
+    await unlock(tester);
+    await tap(tester, find.text('Move notes here'));
+    final milk = find.descendant(of: find.byType(Dialog), matching: find.text('Milk'));
+    await tap(tester, milk);
+    await tap(tester, find.widgetWithText(FilledButton, 'Move 1 note'));
+    expect(find.textContaining('"Shop" links to what you chose'), findsOneWidget);
+    // With the note that links to it there is nothing to say.
+    await tap(tester, find.descendant(of: find.byType(Dialog), matching: find.text('Shop')));
+    expect(find.textContaining('links to what you chose'), findsNothing);
+    await tap(tester, find.widgetWithText(FilledButton, 'Move 2 notes'));
+    expect(find.byType(Dialog), findsNothing);
+
+    // The folder knows its own links and tags, and the other notes know nothing of them.
+    await tap(tester, find.text('Milk').first);
+    expect(find.byTooltip('Linked from 1 note'), findsOneWidget);
+    await press(tester, LogicalKeyboardKey.keyL);
+    expect(store.vault.tags(), isEmpty);
+    await close(tester);
+    expect(readable(['secrettag']), isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('neither side offers the notes and tags of the other', (tester) async {
+    // A word may look like a tag.
+    Boxes(Directory(settings.boxes)).make(access.sodium, '#red lamp', pin);
+    File(p.join(settings.folder, 'Milk.md')).writeAsStringSync('# Milk\n#openly');
+    await start(tester);
+    Future<Set<String>> offered(String typed) async {
+      final shown = tester.widget<NoteEditor>(find.byType(NoteEditor));
+      final kind = typed.startsWith('#') ? LinkKind.tag : LinkKind.note;
+      final found = await shown.suggest!(kind, typed.replaceAll('#', ''));
+      return {for (final one in found) one.label};
+    }
+
+    await search(tester, '#red lamp');
+    await tester.enterText(field('PIN or passphrase'), pin);
+    await tap(tester, find.widgetWithText(FilledButton, 'Unlock'));
+    await press(tester, LogicalKeyboardKey.keyN);
+    editor(tester).text = '# Orchid\n\n#hiddentag [[Lilac]]';
+    await tester.pump(const Duration(seconds: 1));
+    await press(tester, LogicalKeyboardKey.keyN);
+    expect(await offered(''), {'Orchid'});
+    expect(await offered('#'), {'#hiddentag'});
+
+    await press(tester, LogicalKeyboardKey.keyL);
+    await tap(tester, find.text('Zanzibar').first);
+    expect(await offered(''), {'Milk'});
+    expect(await offered('#'), {'#openly'});
+    await search(tester, '#');
+    expect(find.text('#openly'), findsWidgets);
+    expect(find.text('#hiddentag'), findsNothing);
+    await close(tester);
+    expect(readable(['hiddentag', 'lilac', 'orchid', 'red lamp']), isEmpty);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('a note that cannot be moved stays where it was', (tester) async {

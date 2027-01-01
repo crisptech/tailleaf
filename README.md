@@ -22,7 +22,10 @@ phones for long yet. Keep a copy of notes that matter.**
   On the phone, press the picture button above the keyboard. Click or tap a picture to see it large. They sync
   like notes. See [Pictures](#pictures).
 - Tables that look like tables, and that you type into. See [Tables](#tables).
-- On the phone, buttons above the keyboard make headings, bold, italic, lists, tick boxes and tables, and add pictures.
+- Links between notes, and tags. Type `[[` for a list of your notes, or `#` for your tags. See
+  [Links and tags](#links-and-tags).
+- On the phone, buttons above the keyboard make headings, bold, italic, lists, tick boxes, tables and links to notes, and
+  add pictures.
 - Tap a link to open it. On Windows, hold Ctrl and click. To change its address, show the Markdown.
 - One button shows the Markdown itself, for example to change the address of a link.
 - Notes save themselves.
@@ -49,6 +52,7 @@ phones for long yet. Keep a copy of notes that matter.**
 | Ctrl+L | Lock encrypted notes, close the private folder |
 | Tab, Shift+Tab | In a table: next cell, cell before |
 | Ctrl+, | Settings |
+| Alt+Left | Back to the note whose link you followed |
 | Ctrl+V | Paste text, a screenshot or copied picture files |
 
 ## Install
@@ -121,6 +125,28 @@ the same way; pair each one with each other one.
 - Rows need at least one `|`. Cells copied from Excel do not become a table, and tables inside lists or quotes are
   shown as they are typed.
 
+## Links and tags
+
+- Type `[[` and a list of your notes appears. Keep typing to narrow it, then press Enter or tap one. The link button above the
+  phone's keyboard does the same, and so does **Link to a note** in the right-click menu on Windows.
+- Tap the link to open the note. On Windows, hold Ctrl and click. **Back** at the top, Alt+Left, or Android's own Back
+  returns to the note you came from.
+- A link to a note that does not exist yet begins one with that title. Nothing is saved until you type in it.
+- If other notes link to the open one, a button at the top says how many, and lists them.
+- Write `#recipe` anywhere in a note to tag it. After `#` and one letter, the tags you already have are offered.
+- Tap a tag, or Ctrl+click it, to see all notes with it. `#` in the search box lists all tags, and `#recipe cake` finds the notes
+  with that tag and that word. `#recipe` also finds `#recipe/quick`.
+
+Know about them:
+
+- A link shows the title the note had when you made the link. If the title changes, the link still works but its words
+  stay. Tailleaf does not rewrite your other notes.
+- Renaming the file of a note in another program can break the links to it.
+- A tag needs a letter, so `#1` is none. Nothing in code is a link or a tag.
+- There are no links to a heading inside a note, no graph, and no way to rename a tag in all notes at once.
+- In the files, a link is `[[Name]]` or `[[Name|shown words]]` and a tag is `#tag`, as some other Markdown programs write them.
+  Devices with an older version show them as plain text.
+
 ## Encrypted notes
 
 **Settings, Encryption, Encrypt notes** encrypts everything Tailleaf keeps on this device: text, pictures, titles, file
@@ -164,6 +190,8 @@ find. You choose a secret word, and a PIN or a passphrase.
   another one, each with its own key.
 - Inside, everything works as usual: search, pictures, tables and deleted notes. **Private** stands at the top. **Move notes
   here** takes normal notes in and removes the readable ones on all your devices.
+- Links and tags inside only know the notes inside, and outside nothing of them is offered or counted. If other notes link to
+  one that you move in, Tailleaf says so first, because its name still stands in them.
 - It syncs to your paired devices even while it is locked there. They carry the encrypted notes without being
   able to read them. Open it there with the same word and the same PIN or passphrase.
 - It closes with Ctrl+L, when you close the window, when the computer sleeps, and after 5 minutes without a key or a

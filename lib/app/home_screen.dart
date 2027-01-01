@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../design/theme.dart';
 import '../editor/format_bar.dart';
 import '../editor/note_editor.dart';
+import '../vault/note_links.dart';
 import 'device.dart' as device;
 import 'note_list.dart';
 import 'notes_model.dart';
@@ -118,11 +119,38 @@ class _HomeScreenState extends State<HomeScreen> {
     _model.search('');
   }
 
-  Future<void> _openLink(String address) async {
+  Future<void> _openLink(Link link) async {
+    final address = link.address;
+    switch (link.kind) {
+      case LinkKind.note:
+        await _model.follow(address);
+        // One that was only begun is there to be written.
+        if (mounted && _model.session?.note == null) _editorFocus.requestFocus();
+        return;
+      case LinkKind.tag:
+        return _showTag(address);
+      case LinkKind.web:
+    }
     if (await device.openLink(address)) return;
     _show(Message(device.webAddress(address) == null
         ? 'Only web and mail addresses can be opened, and this is neither: $address'
         : 'No program on this device opened $address'));
+  }
+
+  /// Shows the notes with [tag] in the list.
+  Future<void> _showTag(String tag) async {
+    if (MediaQuery.sizeOf(context).width < HomeScreen.twoPanes) {
+      if (!await _model.closeNote() || !mounted) return;
+    }
+    _searchFor('#$tag ');
+  }
+
+  void _searchFor(String text) {
+    _search.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    _model.search(text);
   }
 
   void _escape() {
@@ -145,6 +173,7 @@ class _HomeScreenState extends State<HomeScreen> {
         const SingleActivator(LogicalKeyboardKey.slash, control: true): () =>
             _model.showMarks = !_model.showMarks,
         const SingleActivator(LogicalKeyboardKey.escape): _escape,
+        const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): _model.goBack,
       },
       child: Focus(
         autofocus: true,
@@ -164,6 +193,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onLock: widget.onLock,
                 onUpdate: widget.onUpdate,
                 onSearch: widget.onSearch,
+                onTag: (tag) => _searchFor(TagQuery.complete(_search.text, tag)),
                 onMove: widget.onMove,
                 narrow: !wide,
               );
@@ -171,14 +201,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 listenable: _model,
                 builder: (context, _) {
                   final session = _model.session;
-                  // Back leaves the note, then the search, then the app.
+                  // Back goes where a link was, leaves the note, then the search, then the app.
                   final inNote = !wide && session != null;
                   return PopScope(
                     canPop: !inNote && _model.query.isEmpty && !widget.isPrivate,
                     onPopInvokedWithResult: (popped, _) {
                       if (popped) return;
                       if (inNote) {
-                        _model.closeNote();
+                        _model.canGoBack ? _model.goBack() : _model.closeNote();
                       } else if (_model.query.isNotEmpty) {
                         _clearSearch();
                       } else {
@@ -253,7 +283,7 @@ class EditorPane extends StatefulWidget {
   final NotesModel model;
   final FocusNode focus;
   final bool back;
-  final ValueChanged<String> onOpenLink;
+  final ValueChanged<Link> onOpenLink;
 
   @override
   State<EditorPane> createState() => _EditorPaneState();
@@ -263,8 +293,16 @@ class _EditorPaneState extends State<EditorPane> {
   /// About 75 letters, which is comfortable to read.
   static const _column = 680.0;
 
-  /// The address of the link under the mouse.
-  String? _link;
+  /// The link or tag under the mouse.
+  Link? _link;
+
+  String _about(Link link) => switch (link.kind) {
+        LinkKind.web => 'Ctrl+click opens ${link.address}',
+        LinkKind.note when widget.model.knows(link.address) =>
+          'Ctrl+click opens the note "${link.address}"',
+        LinkKind.note => 'Ctrl+click starts the note "${link.address}"',
+        LinkKind.tag => 'Ctrl+click shows the notes with #${link.address}',
+      };
 
   Future<void> _pick() async {
     // The notes can lock while the owner chooses, and this screen is gone then.
@@ -319,10 +357,10 @@ class _EditorPaneState extends State<EditorPane> {
               padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Row(
                 children: [
-                  if (back)
+                  if (back || model.canGoBack)
                     IconButton(
-                      onPressed: model.closeNote,
-                      tooltip: 'Back',
+                      onPressed: model.canGoBack ? model.goBack : model.closeNote,
+                      tooltip: back ? 'Back' : device.withKeys('Back', 'Alt+Left'),
                       icon: const Icon(Icons.arrow_back),
                     ),
                   const SizedBox(width: 8),
@@ -331,13 +369,14 @@ class _EditorPaneState extends State<EditorPane> {
                       error != null
                           ? 'Not saved. Trying again. $error'
                           : _link != null
-                              ? 'Ctrl+click opens $_link'
+                              ? _about(_link!)
                               : [if (isPrivate) 'Private', ?path].join('  '),
                       maxLines: error == null ? 1 : 4,
                       overflow: TextOverflow.ellipsis,
                       style: Type.small.copyWith(color: error == null ? p.quiet : p.warning),
                     ),
                   ),
+                  if (model.linkedFrom.isNotEmpty) _LinkedFrom(model: model),
                   IconButton(
                     onPressed: () => model.showMarks = !model.showMarks,
                     isSelected: model.showMarks,
@@ -367,6 +406,7 @@ class _EditorPaneState extends State<EditorPane> {
                 onOpenPicture: (name) => PictureView.show(context, name, model.picture),
                 onAddPicture: device.isMobile ? null : _pick,
                 onPaste: device.isMobile ? null : _paste,
+                suggest: model.suggest,
                 style: Type.editor.copyWith(color: p.ink),
                 padding: EdgeInsets.symmetric(
                   horizontal: max(back ? 20 : 32, (size.maxWidth - _column) / 2),
@@ -378,10 +418,54 @@ class _EditorPaneState extends State<EditorPane> {
             ListenableBuilder(
               listenable: focus,
               builder: (context, _) => focus.hasFocus
-                  ? FormatBar(controller: session.controller, onPicture: _pick)
+                  ? FormatBar(controller: session.controller, onPicture: _pick, canLink: true)
                   : const SizedBox.shrink(),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// How many notes link to the open one. Pressed, it lists them.
+class _LinkedFrom extends StatelessWidget {
+  const _LinkedFrom({required this.model});
+
+  final NotesModel model;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    final notes = model.linkedFrom;
+    final label = notes.length == 1 ? 'Linked from 1 note' : 'Linked from ${notes.length} notes';
+    return PopupMenuButton<String>(
+      tooltip: label,
+      onSelected: model.visit,
+      constraints: const BoxConstraints(minWidth: 200, maxWidth: 320, maxHeight: 420),
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          enabled: false,
+          height: 36,
+          child: Text(label, style: Type.small.copyWith(color: p.quiet)),
+        ),
+        for (final note in notes)
+          PopupMenuItem(
+            value: note.path,
+            child: Text(note.title,
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.body),
+          ),
+      ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.link, size: 20, color: p.quiet),
+            const SizedBox(width: 4),
+            Text('${notes.length}', style: Type.small.copyWith(color: p.quiet)),
+          ],
+        ),
       ),
     );
   }

@@ -46,6 +46,10 @@ class DirectStore implements NoteStore {
   @override
   Future<List<NoteSummary>> search(String query) => _run(() => vault.search(query));
   @override
+  Future<List<NoteSummary>> linkedFrom(String path) => _run(() => vault.linkedFrom(path));
+  @override
+  Future<List<NoteTag>> tags() => _run(vault.tags);
+  @override
   Future<bool> refresh() => _run(vault.refresh);
   @override
   Future<OpenNote> open(String path) => _run(() => vault.open(path));

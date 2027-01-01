@@ -642,6 +642,7 @@ class _TailleafAppState extends State<TailleafApp> {
         barrierDismissible: false,
         builder: (context) => MoveDialog(
           notes: _model!.notes,
+          linkingTo: _model!.linkingTo,
           onMove: (paths, onProgress) => _private.keepOpen(() async {
             final problem = await _model!.moveTo(
               _private.store!,

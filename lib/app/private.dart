@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -504,9 +505,13 @@ class _PrivateDialogState extends State<PrivateDialog> {
 
 /// Chooses notes for the private folder.
 class MoveDialog extends StatefulWidget {
-  const MoveDialog({super.key, required this.notes, required this.onMove});
+  const MoveDialog(
+      {super.key, required this.notes, required this.linkingTo, required this.onMove});
 
   final List<NoteSummary> notes;
+
+  /// The titles of the other notes that link to the chosen ones.
+  final Future<List<String>> Function(List<String> paths) linkingTo;
 
   /// Returns why some could not be moved, if that is so.
   final Future<String?> Function(List<String> paths, ShowProgress onProgress) onMove;
@@ -520,7 +525,29 @@ class _MoveDialogState extends State<MoveDialog> {
   (int, int)? _progress;
   String? _error;
 
+  /// The other notes that will still have a name of the chosen ones in them.
+  List<String>? _linking;
+
+  void _choose(String path, {required bool on}) => setState(() {
+        on ? _chosen.add(path) : _chosen.remove(path);
+        _linking = null;
+      });
+
+  static String _tell(List<String> linking) => linking.length == 1
+      ? '"${linking.single}" links to what you chose. The name stays in it, for everyone '
+          'to read.'
+      : '${linking.length} notes link to what you chose: '
+          '${linking.take(5).map((title) => '"$title"').join(', ')}'
+          '${linking.length > 5 ? ' and more' : ''}. The names stay in them, for everyone to '
+          'read.';
+
   Future<void> _move() async {
+    if (_linking == null) {
+      final chosen = {..._chosen};
+      final linking = await widget.linkingTo([...chosen]);
+      if (!mounted || !setEquals(chosen, _chosen)) return;
+      if (linking.isNotEmpty) return setState(() => _linking = linking);
+    }
     setState(() {
       _progress = (0, _chosen.length);
       _error = null;
@@ -579,8 +606,7 @@ class _MoveDialogState extends State<MoveDialog> {
                       value: _chosen.contains(note.path),
                       onChanged: busy
                           ? null
-                          : (on) => setState(() =>
-                              on! ? _chosen.add(note.path) : _chosen.remove(note.path)),
+                          : (on) => _choose(note.path, on: on!),
                       controlAffinity: ListTileControlAffinity.leading,
                       contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                       title: Text(note.title,
@@ -589,10 +615,10 @@ class _MoveDialogState extends State<MoveDialog> {
                   },
                 ),
               ),
-              if (_error case final error?)
+              if (_error ?? (busy || _linking == null ? null : _tell(_linking!)) case final text?)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
-                  child: Text(error, style: Type.body.copyWith(color: p.warning)),
+                  child: Text(text, style: Type.body.copyWith(color: p.warning)),
                 ),
               Padding(
                 padding: const EdgeInsets.all(20),
@@ -611,6 +637,7 @@ class _MoveDialogState extends State<MoveDialog> {
                         ((final done, final all), _) when done < all => '${done + 1} of $all',
                         (_?, _) => 'One moment',
                         (_, 0) => 'Move',
+                        _ when _linking != null => 'Move anyway',
                         (_, 1) => 'Move 1 note',
                         (_, final n) => 'Move $n notes',
                       }),
