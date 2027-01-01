@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../sync/sync_state.dart';
 import 'note_index.dart';
 import 'vault.dart';
@@ -21,6 +23,12 @@ abstract interface class NoteStore {
 
   /// The deleted notes, the last one first.
   Future<List<TrashedNote>> trash();
+
+  /// Stores a picture and returns the line of a note that shows it.
+  Future<String> addPicture(Uint8List bytes);
+
+  /// The file of a picture, or null if it is not on this device yet.
+  Future<Uint8List?> picture(String path);
   Future<void> stop();
 
   /// Whether the notes are encrypted on the disk.

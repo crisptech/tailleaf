@@ -5,7 +5,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:tailleaf/sync/sync_book.dart';
 import 'package:tailleaf/vault/note_file.dart';
+import 'package:tailleaf/vault/picture_name.dart';
+import 'package:tailleaf/vault/pictures.dart';
 
+import '../vault/fake_pictures.dart';
 import 'devices.dart';
 
 /// The important one: anything happens in any order, connections break at any
@@ -20,7 +23,7 @@ Future<void> randomSteps(int count, {int seed = const int.fromEnvironment('SEED'
   const rounds = int.fromEnvironment('ROUNDS', defaultValue: 10);
   final words = RegExp(r'w\d+');
   Iterable<String> of(String text) => words.allMatches(text).map((m) => m[0]!);
-  var next = 0, edits = 0, cuts = 0, both = 0;
+  var next = 0, edits = 0, cuts = 0, both = 0, shown = 0;
   for (var round = 0; round < rounds; round++) {
     final all = [
       for (var i = 0; i < count; i++)
@@ -38,7 +41,7 @@ Future<void> randomSteps(int count, {int seed = const int.fromEnvironment('SEED'
       final d = all[random.nextInt(count)];
       final files = d.files();
       final path = files.isEmpty ? null : files.keys.elementAt(random.nextInt(files.length));
-      switch (random.nextInt(14)) {
+      switch (random.nextInt(15)) {
         case 0:
           edits++;
           final name = 'N${random.nextInt(6)}';
@@ -77,6 +80,13 @@ Future<void> randomSteps(int count, {int seed = const int.fromEnvironment('SEED'
               must.removeAll(of(lines.removeAt(at)));
           }
           d.vault.save(open, lines.join('\n'));
+          if (random.nextInt(3) > 0) d.replica.scan();
+        case 14 when path != null:
+          // Now and then the same picture on two devices.
+          final picture = d.vault.addPicture(
+              fakePicture(random.nextInt(40), length: random.nextInt(8) == 0 ? 300000 : 2000));
+          final open = d.vault.open(path);
+          d.vault.save(open, '${open.content.text}\n$picture');
           if (random.nextInt(3) > 0) d.replica.scan();
         case 7:
           // The app is closed and started again.
@@ -125,6 +135,13 @@ Future<void> randomSteps(int count, {int seed = const int.fromEnvironment('SEED'
     // What one device removed while another worked on it may have gone.
     expect(must.difference(have), isEmpty, reason: 'round $round');
     for (final d in all) {
+      expect(d.vault.missingPictures(), isEmpty, reason: '${d.name}, round $round');
+      for (final note in d.files().values) {
+        for (final path in PictureName.all(note)) {
+          shown++;
+          expect(Pictures.nameOf(d.vault.picture(path)!)!.path, path);
+        }
+      }
       for (final v in d.book.all()) {
         if (!v.deleted) expect(hashBytes(d.vault.read(v.path)), v.hash);
       }
@@ -132,5 +149,6 @@ Future<void> randomSteps(int count, {int seed = const int.fromEnvironment('SEED'
     }
   }
   // ignore: avoid_print
-  print('$count devices: $edits edits, $cuts breaks, marks in $both of $rounds rounds');
+  print('$count devices: $edits edits, $cuts breaks, marks in $both of $rounds rounds, '
+      '$shown pictures shown, 0 missing');
 }

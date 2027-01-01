@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -124,6 +125,44 @@ Future<bool?> isEncrypted(String folder) async {
 /// [name] with its keys, if this device has them.
 String withKeys(String name, String keys) =>
     defaultTargetPlatform == TargetPlatform.android ? name : '$name ($keys)';
+
+/// Pictures that the owner chose, ready for a note: upright, not too large, and without
+/// the place where they were taken. [failed] counts those that could not be read.
+typedef Picked = ({List<Uint8List> pictures, int failed});
+
+const _nothing = (pictures: <Uint8List>[], failed: 0);
+
+Picked _picked(Map<Object?, Object?>? answer) => answer == null
+    ? _nothing
+    : (
+        pictures: (answer['pictures']! as List).cast<Uint8List>(),
+        failed: answer['failed']! as int,
+      );
+
+/// Lets the owner choose pictures. On a phone the app sees only those.
+Future<Picked> pickPictures() async {
+  if (isMobile) return _picked(await _channel.invokeMapMethod('pickPictures'));
+  const kinds = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'heic', 'heif', 'tif', 'tiff'];
+  final files =
+      await openFiles(acceptedTypeGroups: const [XTypeGroup(label: 'Pictures', extensions: kinds)]);
+  if (files.isEmpty) return _nothing;
+  return _picked(
+      await _channel.invokeMapMethod('readPictures', [for (final file in files) file.path]));
+}
+
+/// What the owner copied, if it is a picture or a picture file. Null if it is not, for
+/// example because it is text.
+Future<Picked?> pastedPictures() async {
+  if (!Platform.isWindows) return null;
+  try {
+    final answer = await _channel.invokeMapMethod<Object?, Object?>('pastePictures');
+    return answer == null ? null : _picked(answer);
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
+  }
+}
 
 /// Opens a web or mail address outside the app. False if that did not work.
 ///

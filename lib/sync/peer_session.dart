@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
+import '../vault/picture_name.dart';
+import '../vault/pictures.dart';
 import '../vault/vault.dart';
 import 'replica.dart';
 import 'sync_book.dart';
@@ -15,6 +18,9 @@ typedef Message = ({Map<String, Object?> values, Uint8List? bytes});
 /// Both begin with a short code for each part of their notes. For the parts that
 /// differ they send lists of versions, then ask for what they lack. From then on
 /// every new version is sent at once.
+///
+/// Pictures follow their notes, in parts and only while no note waits. They never
+/// change, so a device just asks for those that its notes show and that it lacks.
 class PeerSession {
   PeerSession(
     this.replica,
@@ -24,6 +30,8 @@ class PeerSession {
     this.room,
     this.waits,
     this.onNotes,
+    this.onPicture,
+    this.onUnclaimed,
     this.onProgress,
   });
 
@@ -45,6 +53,12 @@ class PeerSession {
 
   /// Notes on this device changed.
   final void Function()? onNotes;
+
+  /// A picture arrived.
+  final void Function(PictureName name)? onPicture;
+
+  /// This session will not get pictures that it had asked for. Another one may.
+  final void Function()? onUnclaimed;
   final void Function()? onProgress;
 
   final _outgoing = <String>{};
@@ -55,7 +69,8 @@ class PeerSession {
   bool _closed = false;
 
   /// Notes still on their way, in both directions.
-  int get left => _outgoing.length + _wanted.length;
+  int get left =>
+      _outgoing.length + _wanted.length + _picturesOut.length + _picturesIn.length;
 
   /// True once both have compared everything.
   bool compared = false;
@@ -70,7 +85,13 @@ class PeerSession {
   void start() {
     problem = null;
     _wanted.clear();
-    _say('digest', {'parts': replica.digest(), 'dates': replica.book.isDated(device.id)});
+    _say('digest', {
+      'parts': replica.digest(),
+      'dates': replica.book.isDated(device.id),
+      'pictures': true,
+    });
+    _notThere.clear();
+    if (_knowsPictures) askForPictures(replica.vault.missingPictures());
   }
 
   /// Notes that wait for another device to join them.
@@ -90,6 +111,12 @@ class PeerSession {
     _waiting.clear();
     _outgoing.clear();
     _wanted.clear();
+    _picturesOut.clear();
+    _part = null;
+    final asked = _picturesIn.isNotEmpty;
+    _picturesIn.keys.forEach(replica.fetching.remove);
+    _picturesIn.clear();
+    if (asked) onUnclaimed?.call();
   }
 
   /// Sends the newest version of a note, soon.
@@ -107,13 +134,17 @@ class PeerSession {
     _sending = true;
     // Whoever changes several notes at once is done before the first is sent.
     await null;
-    while (_outgoing.isNotEmpty && !_closed) {
-      final id = _outgoing.first;
-      _outgoing.remove(id);
-      try {
-        _sendNote(id);
-      } on FileSystemException {
-        _say('none', {'id': id});
+    while ((_outgoing.isNotEmpty || _picturesOut.isNotEmpty) && !_closed) {
+      if (_outgoing.isEmpty) {
+        _sendPart();
+      } else {
+        final id = _outgoing.first;
+        _outgoing.remove(id);
+        try {
+          _sendNote(id);
+        } on FileSystemException {
+          _say('none', {'id': id});
+        }
       }
       onProgress?.call();
       await room?.call();
@@ -139,6 +170,93 @@ class PeerSession {
     _say('note', {'v': version.toJson()}, bytes);
   }
 
+  // ---------------------------------------------------------------- pictures
+
+  static const _partLength = 256 << 10;
+
+  /// Older versions know nothing of pictures and would never answer.
+  bool _knowsPictures = false;
+
+  /// What the other device asked for, in that order, and how far the first one is.
+  final _picturesOut = <PictureName>{};
+  ({PictureName name, Uint8List bytes, int at})? _part;
+
+  /// What this one asked for, with the parts that are here.
+  final _picturesIn = <PictureName, BytesBuilder>{};
+
+  /// What the other device does not have.
+  final _notThere = <PictureName>{};
+
+  /// Asks for pictures, unless another device is sending them already.
+  void askForPictures(Iterable<PictureName> names) {
+    if (!_knowsPictures || _closed) return;
+    final ask = [
+      for (final name in names)
+        if (!_notThere.contains(name) && replica.fetching.add(name)) name,
+    ];
+    if (ask.isEmpty) return;
+    for (final name in ask) {
+      _picturesIn[name] = BytesBuilder(copy: false);
+    }
+    _say('picture-want', {'names': [for (final name in ask) name.path]});
+    onProgress?.call();
+  }
+
+  /// Tells the other device about a picture that is here now.
+  void offerPicture(PictureName name) {
+    if (_knowsPictures) _say('picture-have', {'name': name.path});
+  }
+
+  void _sendPart() {
+    final name = _picturesOut.first;
+    var part = _part;
+    if (part == null || part.name != name) {
+      final bytes = replica.vault.pictures.read(name);
+      if (bytes == null) {
+        _picturesOut.remove(name);
+        return _say('picture-none', {'name': name.path});
+      }
+      part = (name: name, bytes: bytes, at: 0);
+    }
+    final (:bytes, :at, name: _) = part;
+    final end = min(at + _partLength, bytes.length);
+    _say('picture', {'name': name.path, 'at': at, 'of': bytes.length},
+        Uint8List.sublistView(bytes, at, end));
+    if (end < bytes.length) {
+      _part = (name: name, bytes: bytes, at: end);
+    } else {
+      _part = null;
+      _picturesOut.remove(name);
+    }
+  }
+
+  void _gotPart(PictureName name, int at, int of, Uint8List bytes) {
+    final here = _picturesIn[name];
+    if (here == null) return;
+    if (at != here.length || of > Pictures.largest || at + bytes.length > of || bytes.isEmpty) {
+      return _give(name);
+    }
+    here.add(bytes);
+    if (here.length < of) return;
+    try {
+      if (!replica.vault.pictures.put(name, here.takeBytes())) return _give(name);
+    } on FileSystemException catch (e) {
+      problem = 'A picture could not be written: ${e.osError?.message ?? e.message}';
+      return _give(name);
+    }
+    _picturesIn.remove(name);
+    replica.fetching.remove(name);
+    onPicture?.call(name);
+  }
+
+  /// Gives up on getting [name] from this device.
+  void _give(PictureName name) {
+    _notThere.add(name);
+    if (_picturesIn.remove(name) == null) return;
+    replica.fetching.remove(name);
+    onUnclaimed?.call();
+  }
+
   void receive(Message message) {
     final (:values, :bytes) = message;
     switch (values['t']) {
@@ -147,7 +265,10 @@ class PeerSession {
         if (values['dates'] case final bool done when !done || !replica.book.isDated(device.id)) {
           _say('dates', {'notes': replica.dates()});
         }
+        _knowsPictures = values['pictures'] == true;
         _compare((values['parts']! as List).cast<String>());
+        _notThere.clear();
+        askForPictures(replica.vault.missingPictures());
       case 'dates':
         final changed = replica
             .takeDates([for (final v in values['notes']! as List) (v as List).cast<Object?>()]);
@@ -169,6 +290,21 @@ class PeerSession {
       case 'pong':
         // The other one had nothing to compare: an answer comes after all it said.
         compared = true;
+      case 'picture-want':
+        _picturesOut.addAll(
+            [for (final name in values['names']! as List) ?PictureName.parse(name as String)]);
+        _pump();
+      case 'picture':
+        if (PictureName.parse(values['name']! as String) case final name?) {
+          _gotPart(name, values['at']! as int, values['of']! as int, bytes ?? Uint8List(0));
+        }
+      case 'picture-none':
+        if (PictureName.parse(values['name']! as String) case final name?) _give(name);
+      case 'picture-have':
+        if (PictureName.parse(values['name']! as String) case final name?) {
+          _notThere.remove(name);
+          if (replica.vault.missingPictures().contains(name)) askForPictures([name]);
+        }
       case 'have':
         if (joins) {
           replica.confirmed(
@@ -253,6 +389,7 @@ class PeerSession {
     }
     final now = replica.book.note(version.id);
     if (now != null) _say('have', {'id': now.id, 'clock': now.clock.toString()});
+    if (now != null && !now.deleted) askForPictures(replica.vault.missingPictures(now.path));
     onNotes?.call();
   }
 }

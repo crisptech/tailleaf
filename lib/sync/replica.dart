@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import '../vault/note_file.dart';
+import '../vault/picture_name.dart';
 import '../vault/vault.dart';
 import 'merge.dart';
 import 'sync_book.dart';
@@ -18,6 +19,9 @@ typedef Announce = void Function(NoteVersion version, String? from);
 /// It knows nothing of networks. Whatever order versions arrive in, and however
 /// often, all copies end up the same once each has seen what the others have.
 class Replica {
+  /// Pictures that some device is sending, so that no other is asked as well.
+  final fetching = <PictureName>{};
+
   Replica(this.vault, this.book, {required this.announce}) {
     final known = book.all().where((v) => !v.deleted).length;
     // The folder was emptied or swapped while the app was closed. That must not

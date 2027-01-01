@@ -1,7 +1,9 @@
 import 'dart:typed_data';
 
+import '../vault/picture_name.dart';
+
 /// What a whole line is.
-enum LineKind { text, heading, quote, bullet, ordered, task, rule, fence, code }
+enum LineKind { text, heading, quote, bullet, ordered, task, rule, fence, code, picture }
 
 /// What a stretch of text inside a line is. Combined as bit flags.
 abstract final class Mark {
@@ -61,6 +63,7 @@ class ParsedLine {
     this.prefix = 0,
     this.indent = 0,
     this.pairs = const [],
+    this.picture,
   });
 
   final LineKind kind;
@@ -85,6 +88,9 @@ class ParsedLine {
 
   /// The opening fence still in force after this line, or null outside code.
   final String? fenceAfter;
+
+  /// The picture that is this whole line.
+  final PictureName? picture;
 }
 
 final _fence = RegExp(r' {0,3}(`{3,}|~{3,})');
@@ -129,6 +135,14 @@ ParsedLine parseLine(String line, [String? fence]) {
   }
   if (_rule.matchAsPrefix(line) != null) {
     return ParsedLine(LineKind.rule, _whole(line, Mark.marker), prefix: line.length);
+  }
+
+  if (line.contains('![')) {
+    final picture = PictureName.alone(line);
+    if (picture != null) {
+      return ParsedLine(LineKind.picture, _whole(line, Mark.marker),
+          prefix: line.length, picture: picture);
+    }
   }
 
   var kind = LineKind.text;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:tailleaf/vault/note_index.dart';
 import 'package:tailleaf/vault/note_store.dart';
@@ -56,6 +57,10 @@ class DirectStore implements NoteStore {
   @override
   Future<String> restore(String trashed, String path) =>
       _run(() => vault.restore(trashed, path), writes: true);
+  @override
+  Future<String> addPicture(Uint8List bytes) => _run(() => vault.addPicture(bytes), writes: true);
+  @override
+  Future<Uint8List?> picture(String path) => _run(() => vault.picture(path));
   @override
   SyncControl? sync;
   @override

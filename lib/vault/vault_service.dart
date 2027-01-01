@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
@@ -163,6 +164,9 @@ class VaultService implements NoteStore {
   static String Function(Vault) _delete(String path) => (vault) => vault.delete(path);
   static String Function(Vault) _restore(String trashed, String path) =>
       (vault) => vault.restore(trashed, path);
+  static String Function(Vault) _addPicture(Uint8List bytes) =>
+      (vault) => vault.addPicture(bytes);
+  static Uint8List? Function(Vault) _picture(String path) => (vault) => vault.picture(path);
   static List<NoteSummary> _list(Vault vault) => vault.list();
   static List<TrashedNote> _trash(Vault vault) => vault.trash();
   static bool _refresh(Vault vault) => vault.refresh();
@@ -212,6 +216,11 @@ class VaultService implements NoteStore {
   Future<String> delete(String path) => _call(_delete(path));
   @override
   Future<String> restore(String trashed, String path) => _call(_restore(trashed, path));
+
+  @override
+  Future<String> addPicture(Uint8List bytes) => _call(_addPicture(bytes));
+  @override
+  Future<Uint8List?> picture(String path) => _call(_picture(path));
 
   @override
   Future<void> stop() async {

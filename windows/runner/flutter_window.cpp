@@ -46,6 +46,9 @@ bool IsSet(const wchar_t* variable) {
 // Marks a WM_CLOSE that really ends the app.
 constexpr WPARAM kQuit = 1;
 
+// Brings work of another thread back to the one of the window.
+constexpr UINT kDoneMessage = WM_APP + 3;
+
 // The timer of a window that starts hidden.
 constexpr UINT_PTR kNoIcon = 1;
 
@@ -112,6 +115,28 @@ bool FlutterWindow::OnCreate() {
       result->Success();
       return;
     }
+    if (call.method_name() == "pastePictures") {
+      pictures::Pasted pasted = pictures::ReadClipboard(GetHandle());
+      if (pasted.empty()) {
+        result->Success();
+      } else {
+        PreparePictures(std::move(pasted.files), std::move(pasted.picture),
+                        std::move(result));
+      }
+      return;
+    }
+    const auto* list =
+        std::get_if<flutter::EncodableList>(call.arguments());
+    if (call.method_name() == "readPictures" && list != nullptr) {
+      std::vector<std::wstring> paths;
+      for (const auto& entry : *list) {
+        if (const auto* path = std::get_if<std::string>(&entry)) {
+          paths.push_back(Wide(*path));
+        }
+      }
+      PreparePictures(std::move(paths), {}, std::move(result));
+      return;
+    }
     const std::string* text = std::get_if<std::string>(call.arguments());
     if (call.method_name() == "tray") {
       // With no text there is no icon. Benchmarks must not leave one either.
@@ -165,6 +190,47 @@ bool FlutterWindow::OnCreate() {
   flutter_controller_->ForceRedraw();
 
   return true;
+}
+
+void FlutterWindow::PreparePictures(
+    std::vector<std::wstring> paths, pictures::Bytes pasted,
+    std::shared_ptr<flutter::MethodResult<>> result) {
+  std::thread([window = GetHandle(), paths = std::move(paths),
+               pasted = std::move(pasted), result = std::move(result)] {
+    const bool com = SUCCEEDED(::CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    flutter::EncodableList ready;
+    int failed = 0;
+    const auto add = [&ready, &failed](pictures::Bytes picture) {
+      if (picture.empty()) {
+        failed++;
+      } else {
+        ready.emplace_back(std::move(picture));
+      }
+    };
+    if (!pasted.empty()) {
+      add(pictures::Prepare(pasted));
+    }
+    for (const auto& path : paths) {
+      add(pictures::PrepareFile(path));
+    }
+    if (com) {
+      ::CoUninitialize();
+    }
+    // Flutter takes answers only on the thread of the window.
+    auto* answer = new std::function<void()>(
+        [result, ready = std::move(ready), failed] {
+          result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              {flutter::EncodableValue("pictures"),
+               flutter::EncodableValue(ready)},
+              {flutter::EncodableValue("failed"),
+               flutter::EncodableValue(failed)},
+          }));
+        });
+    if (!::PostMessage(window, kDoneMessage, 0,
+                       reinterpret_cast<LPARAM>(answer))) {
+      delete answer;
+    }
+  }).detach();
 }
 
 void FlutterWindow::StayHidden() {
@@ -269,6 +335,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       ::DestroyWindow(hwnd);
     } else {
       AskToClose();
+    }
+    return 0;
+  }
+  if (message == kDoneMessage) {
+    const std::unique_ptr<std::function<void()>> answer(
+        reinterpret_cast<std::function<void()>*>(lparam));
+    if (flutter_controller_ && answer != nullptr) {
+      (*answer)();
     }
     return 0;
   }

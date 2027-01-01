@@ -410,8 +410,8 @@ class _EncryptionSettingsState extends State<EncryptionSettings> {
                   const SizedBox(height: 8),
                   Text(
                     strays == 1
-                        ? 'One readable note was put into the folder. It is not shown here.'
-                        : '$strays readable notes were put into the folder. They are not shown here.',
+                        ? 'One readable file was put into the folder. It is not shown here.'
+                        : '$strays readable files were put into the folder. They are not shown here.',
                     style: Type.small.copyWith(color: p.warning),
                   ),
                   TextButton(

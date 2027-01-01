@@ -10,6 +10,7 @@ import '../editor/note_editor.dart';
 import 'device.dart' as device;
 import 'note_list.dart';
 import 'notes_model.dart';
+import 'picture_view.dart';
 import 'update_bar.dart';
 
 /// The list beside the editor, or one at a time on a narrow screen.
@@ -247,6 +248,43 @@ class _EditorPaneState extends State<EditorPane> {
   /// The address of the link under the mouse.
   String? _link;
 
+  Future<void> _pick() async {
+    // The notes can lock while the owner chooses, and this screen is gone then.
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String text) => messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+    final device.Picked picked;
+    try {
+      picked = await device.pickPictures();
+    } on PlatformException {
+      return say('The pictures could not be opened.');
+    }
+    if (!mounted) {
+      if (picked.pictures.isNotEmpty) say('The note was closed, so no picture was added.');
+      return;
+    }
+    await _add(picked);
+  }
+
+  Future<bool> _paste() async {
+    final pasted = await device.pastedPictures();
+    if (pasted == null) return false;
+    if (mounted) await _add(pasted);
+    return true;
+  }
+
+  Future<void> _add(device.Picked picked) async {
+    await widget.model.addPictures(widget.session, picked.pictures);
+    if (!mounted) return;
+    widget.focus.requestFocus();
+    if (picked.failed > 0) {
+      widget.model.messages.add(Message(picked.failed == 1
+          ? 'One file is not a picture that Tailleaf can read.'
+          : '${picked.failed} files are not pictures that Tailleaf can read.'));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
@@ -308,6 +346,9 @@ class _EditorPaneState extends State<EditorPane> {
                 autofocus: !back || session.note == null,
                 onOpenLink: onOpenLink,
                 onHoverLink: (link) => setState(() => _link = link),
+                onOpenPicture: (name) => PictureView.show(context, name, model.picture),
+                onAddPicture: device.isMobile ? null : _pick,
+                onPaste: device.isMobile ? null : _paste,
                 style: Type.editor.copyWith(color: p.ink),
                 padding: EdgeInsets.symmetric(
                   horizontal: max(back ? 20 : 32, (size.maxWidth - _column) / 2),
@@ -319,7 +360,7 @@ class _EditorPaneState extends State<EditorPane> {
             ListenableBuilder(
               listenable: focus,
               builder: (context, _) => focus.hasFocus
-                  ? FormatBar(controller: session.controller)
+                  ? FormatBar(controller: session.controller, onPicture: _pick)
                   : const SizedBox.shrink(),
             ),
         ],

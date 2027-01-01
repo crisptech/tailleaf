@@ -1,5 +1,8 @@
 import 'package:flutter/widgets.dart';
 
+import '../vault/picture_name.dart';
+import 'picture_cache.dart';
+
 /// What is drawn around the text of a line in place of its Markdown syntax.
 @immutable
 class LineLook {
@@ -15,6 +18,8 @@ class LineLook {
     this.closesBlock = false,
     this.rule = false,
     this.code = const [],
+    this.picture,
+    this.pictures,
     required this.ink,
     required this.quiet,
     required this.accent,
@@ -44,6 +49,10 @@ class LineLook {
 
   /// Stretches of code inside the line, by character.
   final List<(int, int)> code;
+
+  /// Drawn instead of the text, with what [pictures] has of it.
+  final PictureName? picture;
+  final PictureCache? pictures;
 
   final Color ink;
   final Color quiet;

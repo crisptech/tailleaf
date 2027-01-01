@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -39,6 +40,9 @@ class Dev {
   /// Versions before 0.6.0 say nothing about dates.
   bool isOld = false;
 
+  /// Versions before 0.8.0 say nothing about pictures.
+  bool knowsPictures = true;
+
   void start() {
     final root = Directory(p.join(home.path, 'notes'));
     if (sealedTests) VaultPlace(root: root.path, index: '').sealedFolder.createSync(recursive: true);
@@ -74,8 +78,22 @@ class Wire {
           send: (message) {
             if (me.isOld && message.values['t'] == 'dates') return;
             if (me.isOld) message.values.remove('dates');
+            final isAboutPictures = '${message.values['t']}'.startsWith('picture');
+            if (!other.knowsPictures) expect(isAboutPictures, isFalse);
+            if (!me.knowsPictures && isAboutPictures) return;
+            if (!me.knowsPictures) message.values.remove('pictures');
             out.add(message);
           },
+          onPicture: (name) {
+            for (final MapEntry(:key, :value) in me.sessions.entries) {
+              if (key != other.book.me) value.offerPicture(name);
+            }
+          },
+          onUnclaimed: () => scheduleMicrotask(() {
+            for (final session in me.sessions.values) {
+              session.askForPictures(me.vault.missingPictures());
+            }
+          }),
           waits: () => me.sessions.keys.any((id) => id.compareTo(me.book.me) < 0),
         );
     a.sessions[b.book.me] = session(a, b, toB)..start();

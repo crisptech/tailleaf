@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'line_look.dart';
 import 'markdown_parser.dart';
 import 'note_lines.dart';
+import 'picture_cache.dart';
 
 /// Colours and sizes for Markdown shown in the editor.
 @immutable
@@ -128,7 +129,10 @@ typedef _Key = (String line, String? fence);
 /// Without, the syntax is there but takes no room, and the cursor, typing and
 /// deleting work as if it were not. The stored text is plain Markdown either way.
 class MarkdownController extends TextEditingController {
-  MarkdownController({super.text, this._showMarks = false});
+  MarkdownController({super.text, this._showMarks = false, this.pictures});
+
+  /// Where the pictures of the note come from.
+  final PictureCache? pictures;
 
   var _parsed = <_Key, ParsedLine>{};
   var _spans = <_Key, TextSpan>{};
@@ -289,6 +293,16 @@ class MarkdownController extends TextEditingController {
   LineKind get lineKind =>
       selection.isValid ? lines.parsed[lines.lineAt(selection.extentOffset)].kind : LineKind.text;
 
+  /// Puts pictures at the cursor, each on its own line. [markdown] shows one each.
+  void addPictures(List<String> markdown) {
+    if (markdown.isEmpty) return;
+    value = lines.addPictures(markdown, selection);
+    onReveal?.call();
+  }
+
+  /// Set by the editor: brings the cursor into view after a change that nobody typed.
+  VoidCallback? onReveal;
+
   void toggleTask(int line) {
     final next = lines.toggleTask(line, selection);
     if (next != null) value = next;
@@ -398,6 +412,8 @@ class MarkdownController extends TextEditingController {
         opensBlock: kind == LineKind.fence && parsed.fenceAfter != null,
         closesBlock: kind == LineKind.fence && parsed.fenceAfter == null,
         rule: kind == LineKind.rule,
+        picture: parsed.picture,
+        pictures: pictures,
         code: [
           for (final pair in parsed.pairs)
             if (pair.flags == Mark.code) (pair.start, pair.end),

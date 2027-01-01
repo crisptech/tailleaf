@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'note_file.dart';
+import 'picture_name.dart';
 
 /// One row of the note list.
 class NoteSummary {
@@ -83,7 +84,12 @@ class NoteIndex {
     }
   }
 
-  static const _version = 3;
+  /// The same as [_withoutPictures], with the table of pictures.
+  static const _version = 4;
+
+  /// 0.7.0 and before. They start over with any other version, so after them the
+  /// pictures have to be looked up again.
+  static const _withoutPictures = 3;
 
   final Database _db;
 
@@ -94,6 +100,8 @@ class NoteIndex {
     persistent: true,
   );
   late final _clearText = _db.prepare('DELETE FROM text WHERE rowid = ?', persistent: true);
+  late final _clearPictures =
+      _db.prepare('DELETE FROM pictures WHERE note = ?', persistent: true);
   late final _putText =
       _db.prepare('INSERT INTO text (rowid, title, body) VALUES (?, ?, ?)', persistent: true);
 
@@ -104,7 +112,7 @@ class NoteIndex {
   static Database _prepare(Database db) {
     try {
       db.execute('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
-      if (db.userVersion != _version) {
+      if (db.userVersion != _version && db.userVersion != _withoutPictures) {
         db.execute('''
           DROP TABLE IF EXISTS notes;
           DROP TABLE IF EXISTS text;
@@ -122,13 +130,14 @@ class NoteIndex {
           CREATE VIRTUAL TABLE text USING fts5 (
             title, body, tokenize = "unicode61 remove_diacritics 2", prefix = '1 2 3'
           );
-          PRAGMA user_version = $_version;
+          PRAGMA user_version = $_withoutPictures;
         ''');
       }
       // Not cleared with the rest: only this knows where a deleted note was.
       db.execute('CREATE TABLE IF NOT EXISTS trash '
           '(path TEXT PRIMARY KEY, origin TEXT NOT NULL, at INTEGER NOT NULL)');
       db.execute('CREATE TABLE IF NOT EXISTS memo (name TEXT PRIMARY KEY, value TEXT)');
+      _preparePictures(db);
       return db;
     } on SqliteException {
       db.close();
@@ -136,10 +145,44 @@ class NoteIndex {
     }
   }
 
+  /// Which note shows which picture.
+  static void _preparePictures(Database db) {
+    if (db.userVersion == _version) return;
+    db.execute('BEGIN');
+    try {
+      db.execute('DROP TABLE IF EXISTS pictures');
+      db.execute('CREATE TABLE pictures (note INTEGER NOT NULL, name TEXT NOT NULL)');
+      db.execute('CREATE INDEX pictures_note ON pictures (note)');
+      // A newer device may have sent notes with pictures.
+      for (final row in db.select(
+          "SELECT rowid, body FROM text WHERE body LIKE '%${PictureName.folder}/%'")) {
+        for (final name in PictureName.all(row['body'] as String)) {
+          db.execute('INSERT INTO pictures VALUES (?, ?)', [row['rowid'], name]);
+        }
+      }
+      db.execute('PRAGMA user_version = $_version');
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  /// Every picture that notes show, or only those of the note at [path].
+  Set<String> pictures([String? path]) => {
+        for (final row in path == null
+            ? _db.select('SELECT DISTINCT name FROM pictures')
+            : _db.select(
+                'SELECT name FROM pictures WHERE note = (SELECT id FROM notes WHERE path = ?)',
+                [path]))
+          row['name'] as String,
+      };
+
   /// Statements go first: one left open would keep the file locked.
   void close() {
     _put.close();
     _clearText.close();
+    _clearPictures.close();
     _putText.close();
     _hash.close();
     _has.close();
@@ -223,6 +266,13 @@ class NoteIndex {
   }) {
     final id = _put.select([path, title, snippet, modified, size, hash]).first['id'] as int;
     _clearText.execute([id]);
+    _clearPictures.execute([id]);
+    final pictures = PictureName.all(body);
+    for (final name in pictures) {
+      _db.execute('INSERT INTO pictures VALUES (?, ?)', [id, name]);
+      // Nobody searches for the digits in it.
+      body = body.replaceAll('($name)', '()');
+    }
     _putText.execute([id, title, body]);
   }
 
@@ -230,6 +280,7 @@ class NoteIndex {
     final rows = _db.select('DELETE FROM notes WHERE path = ? RETURNING id', [path]);
     for (final row in rows) {
       _clearText.execute([row['id']]);
+      _clearPictures.execute([row['id']]);
     }
   }
 

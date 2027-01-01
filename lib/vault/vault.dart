@@ -9,6 +9,8 @@ import 'key_file.dart';
 import 'note_file.dart';
 import 'note_files.dart';
 import 'note_index.dart';
+import 'picture_name.dart';
+import 'pictures.dart';
 import 'sealed_files.dart';
 
 /// A note that is open for editing.
@@ -390,6 +392,35 @@ class Vault {
     }
     return target;
   }
+
+  // ---------------------------------------------------------------- pictures
+
+  late final pictures = Pictures(files);
+
+  /// Stores a picture and returns the line of a note that shows it.
+  String addPicture(Uint8List bytes) {
+    final PictureName? name;
+    try {
+      name = pictures.add(bytes);
+    } on FileSystemException catch (e) {
+      throw VaultException('The picture could not be saved: ${e.osError?.message ?? e.message}');
+    }
+    if (name == null) throw const VaultException('That is not a picture that can be used here.');
+    return name.markdown;
+  }
+
+  /// The file of a picture, or null if it is not here.
+  Uint8List? picture(String path) {
+    final name = PictureName.parse(path);
+    return name == null ? null : pictures.read(name);
+  }
+
+  /// The pictures that notes show and that are not here. Only those of the note at
+  /// [path], if it is given.
+  List<PictureName> missingPictures([String? path]) => [
+        for (final name in _index.pictures(path))
+          if (PictureName.parse(name) case final picture? when !pictures.has(picture)) picture,
+      ];
 
   // -------------------------------------------------------------------- sync
 

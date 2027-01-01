@@ -1,21 +1,25 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 
 import '../editor/markdown_controller.dart';
+import '../editor/picture_cache.dart';
 import '../sync/merge.dart';
 import '../vault/note_file.dart';
 import '../vault/note_index.dart';
 import '../vault/note_store.dart';
+import '../vault/picture_name.dart';
 import '../vault/vault.dart';
 
 /// One note on screen. [note] is null until there is text worth a file.
 class EditSession {
-  EditSession(this.note, {bool showMarks = false})
+  EditSession(this.note, {bool showMarks = false, PictureCache? pictures})
       : startedEmpty = note == null,
         controller = MarkdownController(
           text: note?.content.text ?? '',
           showMarks: showMarks,
+          pictures: pictures,
         );
 
   OpenNote? note;
@@ -51,6 +55,32 @@ class NotesModel extends ChangeNotifier {
         await _store.sealStrays();
         await _reload();
       });
+
+  /// What the open note shows. Kept for the next one, which often comes back.
+  late final pictures = PictureCache((name) => _store.picture(name.path));
+
+  /// The file of a picture, or null if it is not here.
+  Future<Uint8List?> picture(PictureName name) => _store.picture(name.path);
+
+  /// Stores [files] and shows them in [target], at its cursor. The files come first, so
+  /// a note never mentions a picture that was not saved.
+  Future<void> addPictures(EditSession target, List<Uint8List> files) async {
+    if (files.isEmpty) return;
+    final lines = <String>[];
+    String? problem;
+    for (final bytes in files) {
+      try {
+        lines.add(await _inOrder(() => _store.addPicture(bytes)));
+      } on VaultException catch (e) {
+        problem = e.message;
+      }
+    }
+    if (_disposed || session != target) {
+      return _say('The note was closed, so no picture was added.');
+    }
+    target.controller.addPictures(lines);
+    if (problem != null) _say(problem);
+  }
 
   Future<String?> lastNote() => _store.lastNote();
   void setLastNote(String? path) => _store.setLastNote(path).ignore();
@@ -178,7 +208,7 @@ class NotesModel extends ChangeNotifier {
     try {
       final note = await _store.open(path);
       if (session?.dirty ?? false) return;
-      _use(EditSession(note, showMarks: _showMarks));
+      _use(EditSession(note, showMarks: _showMarks, pictures: pictures));
     } on VaultException catch (e) {
       _say(e.message);
     }
@@ -189,7 +219,9 @@ class NotesModel extends ChangeNotifier {
     return _inOrder(() async {
       final current = session;
       if (current != null && current.note == null && !current.dirty) return;
-      if (await _leave()) _use(EditSession(null, showMarks: _showMarks));
+      if (await _leave()) {
+        _use(EditSession(null, showMarks: _showMarks, pictures: pictures));
+      }
     });
   }
 
@@ -313,6 +345,7 @@ class NotesModel extends ChangeNotifier {
   // ----------------------------------------------------------- other programs
 
   Future<void> _filesChanged() => _inOrder(() async {
+        pictures.retry();
         await _reload();
         final current = session;
         final note = current?.note;
@@ -414,6 +447,7 @@ class NotesModel extends ChangeNotifier {
     _subscription.cancel();
     messages.close();
     session?.controller.dispose();
+    pictures.dispose();
     _stopped.complete(_store.stop());
     super.dispose();
   }

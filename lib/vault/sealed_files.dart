@@ -8,6 +8,7 @@ import 'package:sodium/sodium_sumo.dart';
 import 'key_file.dart';
 import 'note_file.dart';
 import 'note_files.dart';
+import 'picture_name.dart';
 
 /// An encrypted file that was changed, cut off, or made with another key.
 class DamagedFile extends FileSystemException {
@@ -23,7 +24,8 @@ class DamagedFile extends FileSystemException {
 ///     TLF1 | 24 random bytes | encrypted: kind, [from], length, path, text
 ///
 /// The name of the file is part of what is checked, so that files cannot be
-/// swapped without anyone noticing.
+/// swapped without anyone noticing. Pictures are kept the same way, in a folder of
+/// their own.
 class SealedFiles implements NoteFiles {
   SealedFiles(this.root, this._folder, this._keys);
 
@@ -62,7 +64,11 @@ class SealedFiles implements NoteFiles {
   File _at(String name, {required bool trash}) => File(p.joinAll(
       [_folder.path, if (trash) NoteFiles.trashFolder, '$name$extension']));
 
-  File _file(String path) => _at(_name(path), trash: _isTrash(path));
+  Directory get _pictures => Directory(p.join(_folder.path, PictureName.folder));
+
+  File _file(String path) => PictureName.parse(path) != null
+      ? File(p.join(_pictures.path, '${_name(path)}$extension'))
+      : _at(_name(path), trash: _isTrash(path));
 
   // ------------------------------------------------------------ one file
 
@@ -157,7 +163,10 @@ class SealedFiles implements NoteFiles {
 
   List<File> _all({bool trash = false}) {
     final folder = trash ? Directory(p.join(_folder.path, NoteFiles.trashFolder)) : _folder;
-    if (trash && !folder.existsSync()) return const [];
+    return trash && !folder.existsSync() ? const [] : _in(folder);
+  }
+
+  static List<File> _in(Directory folder) {
     return [
       for (final entry in folder.listSync(followLinks: false))
         if (entry is File && p.extension(entry.path) == extension) entry,
@@ -201,6 +210,20 @@ class SealedFiles implements NoteFiles {
     for (final file in _all(trash: true)) {
       try {
         found.add((_unseal(file).path, file.statSync().modified));
+      } on FileSystemException {
+        // Counted as damaged.
+      }
+    }
+    return found;
+  }
+
+  @override
+  List<String> pictures() {
+    if (!_pictures.existsSync()) return const [];
+    final found = <String>[];
+    for (final file in _in(_pictures)) {
+      try {
+        found.add(_unseal(file).path);
       } on FileSystemException {
         // Counted as damaged.
       }

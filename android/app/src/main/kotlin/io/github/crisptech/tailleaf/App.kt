@@ -89,6 +89,8 @@ object App {
             }
             "install" -> screen?.let { AppUpdate.ask(it, File(call.arguments as String)) { why -> result.success(why) } }
                 ?: result.success("Open Tailleaf to install it.")
+            "pickPictures" -> screen?.let { Pictures.ask(it) { chosen -> result.success(chosen) } }
+                ?: result.success(null)
             "fingerprint" -> result.success(Fingerprint.isReady(context))
             "fingerprintKeep" -> screen?.let { Fingerprint.keep(it, call.arguments as ByteArray, answer(result)) }
                 ?: result.error(Fingerprint.FAILED, null, null)

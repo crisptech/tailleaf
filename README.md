@@ -18,12 +18,15 @@ phones for long yet. Keep a copy of notes that matter.**
 - Notes look finished while you write them: headings, bold, lists, tick boxes, quotes and code, without
   the `#` and `**` around them. Type the Markdown as usual, or select text and press Ctrl+B.
 - Tap a box to tick it. Enter continues a list, Enter on an empty item ends it.
-- On the phone, buttons above the keyboard make headings, bold, italic, lists and tick boxes.
+- Pictures in notes: paste a screenshot or a copied picture file with Ctrl+V, or right-click and choose **Add picture**.
+  On the phone, press the picture button above the keyboard. Click or tap a picture to see it large. They sync
+  like notes. See [Pictures](#pictures).
+- On the phone, buttons above the keyboard make headings, bold, italic, lists and tick boxes, and add pictures.
 - Tap a link to open it. On Windows, hold Ctrl and click. To change its address, show the Markdown.
 - One button shows the Markdown itself, for example to change the address of a link.
 - Notes save themselves.
-- Every note is a plain `.md` file. On Windows they are in a normal folder (`Documents\Tailleaf`, or one
-  you choose), on Android inside the app.
+- Every note is a plain `.md` file, with its pictures in the folder `Pictures` next to it. On Windows they are in a
+  normal folder (`Documents\Tailleaf`, or one you choose), on Android inside the app.
 - Search all notes as you type. The words it found stand out.
 - Change a file with another program and it shows up here, and on your other devices.
 - Deleted notes go to a `.trash` folder inside the notes folder, with Undo. **Settings, Show
@@ -43,8 +46,9 @@ phones for long yet. Keep a copy of notes that matter.**
 | Ctrl+/ | Show or hide the Markdown |
 | Ctrl+L | Lock encrypted notes |
 | Ctrl+, | Settings |
+| Ctrl+V | Paste text, a screenshot or copied picture files |
 
-Tables and pictures are shown as they are typed.
+Tables are shown as they are typed.
 
 ## Install
 
@@ -85,9 +89,25 @@ Tailleaf is not affiliated with or endorsed by Tailscale.
 That is needed once. The line below the notes then says whether the devices are in sync. More devices can be added
 the same way; pair each one with each other one.
 
+## Pictures
+
+- A picture stands on a line of its own, as wide as the text. Backspace behind it takes it out in one step, and
+  Undo brings it back.
+- Pictures are made smaller when you add them: no side is longer than 2560 pixels, which is usually well under 1 MB.
+  The original stays where it was. Everything the camera wrote into the file is left out, such as the place where the
+  photo was taken.
+- On the phone, Tailleaf opens Android's own photo picker. It needs no permission and sees only the pictures you
+  choose.
+- To see pictures, all devices need 0.8.0 or later. Older ones show a line of text instead and keep syncing.
+- Taking a picture out of a note, or deleting the note, leaves its file in the folder `Pictures`.
+- Pictures from web addresses are not loaded, because that would tell the website that you opened the note. They are
+  shown as they are typed.
+- Moving GIFs show their first picture. Which kinds of files Windows can read, such as HEIC from some phones, depends
+  on the extensions installed there.
+
 ## Encrypted notes
 
-**Settings, Encryption, Encrypt notes** encrypts everything Tailleaf keeps on this device: text, titles, file
+**Settings, Encryption, Encrypt notes** encrypts everything Tailleaf keeps on this device: text, pictures, titles, file
 names, the search index, what it remembers about syncing, and deleted notes. From then on it asks for your
 passphrase when it starts.
 
@@ -105,7 +125,7 @@ passphrase when it starts.
   can open the notes. The PIN of the phone cannot.
 - Other programs cannot open encrypted notes. The files are in the folder `Encrypted`. Back them up together
   with `Tailleaf.key`, which is locked with your passphrase.
-- **Turn off** makes Markdown files of all notes again.
+- **Turn off** makes Markdown files of all notes again, and puts their pictures back.
 
 What it does not do: readable copies from before can remain in backups, and on the disk until it is written
 over. It does not protect against a harmful program that runs while the notes are open. The number of

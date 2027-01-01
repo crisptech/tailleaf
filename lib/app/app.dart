@@ -563,8 +563,13 @@ class _TailleafAppState extends State<TailleafApp> {
           themeMode: _settings.theme,
           themeAnimationDuration: Duration.zero,
           builder: (context, child) {
-            device.useDarkFrame(Theme.of(context).brightness == Brightness.dark);
-            return child!;
+            final dark = Theme.of(context).brightness == Brightness.dark;
+            device.useDarkFrame(dark);
+            // A picture shown large needs light icons above it, in both themes.
+            return AnnotatedRegion<SystemUiOverlayStyle>(
+              value: dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+              child: child!,
+            );
           },
           home: switch ((_covered ? null : _model, _problem)) {
             (final model?, _) => HomeScreen(

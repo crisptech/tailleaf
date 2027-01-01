@@ -340,7 +340,7 @@ class _DeviceRow extends StatelessWidget {
   String _status(BuildContext context) {
     if (device.problem != null) return device.problem!;
     if (device.connected) {
-      if (device.left > 0) return '${device.left} notes left';
+      if (device.left > 0) return '${device.left} left to sync';
       return device.comparing ? 'Connected, comparing notes' : 'Connected, up to date';
     }
     final seen = device.seen;

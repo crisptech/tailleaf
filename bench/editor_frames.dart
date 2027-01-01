@@ -7,12 +7,17 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui show Gradient, ImageByteFormat, PictureRecorder;
 import 'dart:ui' show FramePhase, FrameTiming, PlatformDispatcher;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:tailleaf/editor/markdown_controller.dart';
 import 'package:tailleaf/editor/note_editor.dart';
+import 'package:tailleaf/editor/picture_cache.dart';
+import 'package:tailleaf/vault/picture_name.dart';
 
 import 'note_generator.dart';
 
@@ -25,25 +30,61 @@ final _flutterField = (Platform.environment['TAILLEAF_BENCH_EDITOR'] ??
         const String.fromEnvironment('EDITOR')) ==
     'flutter';
 
+/// How many pictures the note has, spread over all of it.
+final _pictures = int.parse(Platform.environment['TAILLEAF_BENCH_PICTURES'] ??
+    const String.fromEnvironment('PICTURES', defaultValue: '0'));
+
 /// Each phase stops at this many frames or this much time, whichever is first.
 const _keys = 200;
 const _budget = Duration(seconds: 12);
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const _Bench());
+  var text = generateNote(bytes: _bytes);
+  final files = <String, Uint8List>{};
+  for (var i = 0; i < _pictures; i++) {
+    final name = PictureName.make('$i'.padLeft(32, '0'), 1600, 1200, 'png')!;
+    files[name.path] = await _drawn(i);
+    final near = text.length * i ~/ _pictures;
+    final at = i == 0 ? 0 : text.indexOf('\n\n', near) + 2;
+    text = text.replaceRange(at, at, '${name.markdown}\n');
+  }
+  runApp(_Bench(text, files));
+}
+
+/// Something with as much detail as a photo.
+Future<Uint8List> _drawn(int seed) async {
+  final random = Random(seed);
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  Color color() => Color(0xFF000000 | random.nextInt(1 << 24));
+  canvas.drawPaint(Paint()
+    ..shader = ui.Gradient.linear(Offset.zero, const Offset(1600, 1200), [color(), color()]));
+  for (var i = 0; i < 3000; i++) {
+    canvas.drawCircle(Offset(random.nextDouble() * 1600, random.nextDouble() * 1200),
+        2 + random.nextDouble() * 30, Paint()..color = color().withValues(alpha: 0.4));
+  }
+  final image = await recorder.endRecording().toImage(1600, 1200);
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  return data!.buffer.asUint8List();
 }
 
 class _Bench extends StatefulWidget {
-  const _Bench();
+  const _Bench(this.text, this.files);
+
+  final String text;
+  final Map<String, Uint8List> files;
 
   @override
   State<_Bench> createState() => _BenchState();
 }
 
 class _BenchState extends State<_Bench> {
-  final _controller = MarkdownController(
-    text: generateNote(bytes: _bytes),
+  late final _pictureCache = PictureCache((name) async => widget.files[name.path]);
+  late final _controller = MarkdownController(
+    text: widget.text,
+    pictures: _pictureCache,
     showMarks: Platform.environment['TAILLEAF_BENCH_MARKS'] == 'shown',
   );
   final _scroll = ScrollController();
@@ -111,6 +152,9 @@ class _BenchState extends State<_Bench> {
       'platform': Platform.operatingSystem,
       'editor': _flutterField ? 'flutter TextField' : 'tailleaf NoteEditor',
       'bytes': _bytes,
+      'pictures': _pictures,
+      'decoded_mb': _pictureCache.bytes >> 20,
+      'rss_mb': ProcessInfo.currentRss >> 20,
       'refresh_hz':
           PlatformDispatcher.instance.views.first.display.refreshRate.round(),
       ...results,

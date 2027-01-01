@@ -5,8 +5,10 @@
 #include <flutter/flutter_view_controller.h>
 #include <flutter/method_channel.h>
 
+#include <functional>
 #include <memory>
 
+#include "pictures.h"
 #include "tray.h"
 #include "win32_window.h"
 
@@ -36,6 +38,12 @@ class FlutterWindow : public Win32Window {
 
   // Ends the app, also if closing the window only hides it.
   void Quit();
+
+  // Makes pictures ready for a note on a thread of its own, and answers |result| with
+  // them. |paths| are files, |pasted| is a picture that was copied.
+  void PreparePictures(
+      std::vector<std::wstring> paths, pictures::Bytes pasted,
+      std::shared_ptr<flutter::MethodResult<>> result);
 
   // Lets the app save first. The window closes when it says so.
   void AskToClose();

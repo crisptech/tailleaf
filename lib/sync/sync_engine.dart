@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 
 import '../update/updater.dart';
 import '../vault/key_file.dart';
+import '../vault/picture_name.dart';
 import '../vault/vault.dart';
 import 'pairing_code.dart';
 import 'peer_session.dart';
@@ -162,6 +163,23 @@ class SyncEngine {
       if (link.device.id != from) link.session.push(version);
     }
   }
+
+  /// The screen shows it, and devices that asked for it in vain can have it now.
+  void _gotPicture(PictureName name, String from) {
+    onNotes();
+    for (final link in _links.values) {
+      if (link.device.id != from) link.session.offerPicture(name);
+    }
+  }
+
+  /// One device cannot send some pictures after all, so the others are asked.
+  void _askForPictures() => scheduleMicrotask(() {
+        if (_stopped || _links.isEmpty) return;
+        final missing = vault.missingPictures();
+        for (final link in _links.values) {
+          link.session.askForPictures(missing);
+        }
+      });
 
   // ----------------------------------------------------------------- network
 
@@ -678,6 +696,8 @@ class _Link {
     room: _room,
     waits: engine._waits,
     onNotes: engine.onNotes,
+    onPicture: (name) => engine._gotPicture(name, device.id),
+    onUnclaimed: engine._askForPictures,
     onProgress: _progress,
   );
 

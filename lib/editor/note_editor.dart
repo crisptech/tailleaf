@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -9,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'flutter/paragraph_editable_text.dart' hide kMinInteractiveDimension;
 import 'markdown_controller.dart';
 import 'markdown_parser.dart';
+import '../vault/picture_name.dart';
 
 /// Where a link leads, and the text that shows it.
 typedef Link = ({int start, int end, String address});
@@ -28,6 +30,9 @@ class NoteEditor extends StatefulWidget {
     this.onChanged,
     this.onOpenLink,
     this.onHoverLink,
+    this.onOpenPicture,
+    this.onAddPicture,
+    this.onPaste,
   });
 
   final MarkdownController controller;
@@ -43,6 +48,16 @@ class NoteEditor extends StatefulWidget {
 
   /// Gets the address of the link under the mouse, or null.
   final ValueChanged<String?>? onHoverLink;
+
+  /// Gets a picture that was tapped or clicked.
+  final ValueChanged<PictureName>? onOpenPicture;
+
+  /// Lets the person choose pictures. Null if there is no such command in the menu.
+  final VoidCallback? onAddPicture;
+
+  /// Called before text is pasted. True if there was something else to paste, which is
+  /// then taken care of.
+  final Future<bool> Function()? onPaste;
 
   @override
   State<NoteEditor> createState() => _NoteEditorState();
@@ -72,13 +87,43 @@ class _NoteEditorState extends State<NoteEditor>
   void initState() {
     super.initState();
     SemanticsBinding.instance.addSemanticsEnabledListener(_semanticsChanged);
+    widget.controller.pictures?.addListener(_picturesChanged);
+    widget.controller.onReveal = _reveal;
   }
+
+  void _reveal() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        final selection = widget.controller.selection;
+        if (mounted && selection.isValid) {
+          editableTextKey.currentState?.bringIntoView(selection.extent);
+        }
+      });
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    widget.controller.pictures?.pixelRatio = MediaQuery.devicePixelRatioOf(context);
+  }
+
+  @override
+  void didUpdateWidget(NoteEditor old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) widget.controller.onReveal = _reveal;
+    if (old.controller.pictures == widget.controller.pictures) return;
+    old.controller.pictures?.removeListener(_picturesChanged);
+    widget.controller.pictures
+      ?..addListener(_picturesChanged)
+      ..pixelRatio = MediaQuery.devicePixelRatioOf(context);
+  }
+
+  /// Their size is known from the start, so only the drawing changes.
+  void _picturesChanged() => _render?.markNeedsPaint();
 
   void _semanticsChanged() => setState(() {});
 
   @override
   void dispose() {
     SemanticsBinding.instance.removeSemanticsEnabledListener(_semanticsChanged);
+    widget.controller.pictures?.removeListener(_picturesChanged);
     _ownScroll?.dispose();
     _ownFocus?.dispose();
     super.dispose();
@@ -124,6 +169,26 @@ class _NoteEditorState extends State<NoteEditor>
     return boxes.any((box) => box.toRect().contains(at)) ? link : null;
   }
 
+  /// The picture at [global].
+  PictureName? _pictureAt(Offset global) {
+    final render = _render;
+    if (render == null || widget.controller.showMarks || widget.onOpenPicture == null) return null;
+    final picture =
+        widget.controller.lines.pictureAt(render.getPositionForPoint(global).offset);
+    if (picture == null) return null;
+    final at = render.globalToLocal(global);
+    final boxes = render.getBoxesForSelection(
+        TextSelection(baseOffset: picture.start, extentOffset: picture.end));
+    return boxes.any((box) => box.toRect().contains(at)) ? picture.name : null;
+  }
+
+  /// Opens the picture under a finger or the mouse. False if there is none.
+  bool look(Offset global) {
+    final name = _pictureAt(global);
+    if (name != null) widget.onOpenPicture!(name);
+    return name != null;
+  }
+
   static bool get _control => HardwareKeyboard.instance.isControlPressed;
 
   /// Opens the link under a finger, or under the mouse with Ctrl held. A finger
@@ -141,7 +206,7 @@ class _NoteEditorState extends State<NoteEditor>
     final link = global == null ? null : _linkAt(global);
     if (link?.address != _hovered?.address) widget.onHoverLink?.call(link?.address);
     _hovered = link;
-    final hand = link != null && _control;
+    final hand = link != null && _control || global != null && _pictureAt(global) != null;
     if (hand != _hand) setState(() => _hand = hand);
   }
 
@@ -221,6 +286,17 @@ class _NoteEditorState extends State<NoteEditor>
               header: true, label: lines.visible(line), textDirection: direction));
         }
       }
+      if (parsed.picture case final name?) {
+        final rect = around(lines.starts[line], lines.endOf(line));
+        if (rect != null) {
+          add(rect, SemanticsProperties(
+            image: true,
+            label: 'Picture',
+            textDirection: direction,
+            onTap: widget.onOpenPicture == null ? null : () => widget.onOpenPicture!(name),
+          ));
+        }
+      }
       if (widget.onOpenLink == null) continue;
       var at = lines.starts[line];
       while (at < lines.endOf(line)) {
@@ -248,6 +324,7 @@ class _NoteEditorState extends State<NoteEditor>
     final selection = widget.controller.selection;
     final link = _hovered ??
         (selection.isValid ? widget.controller.lines.linkAt(selection.start) : null);
+    final items = state.contextMenuButtonItems;
     return AdaptiveTextSelectionToolbar.buttonItems(
       anchors: state.contextMenuAnchors,
       buttonItems: [
@@ -259,9 +336,31 @@ class _NoteEditorState extends State<NoteEditor>
               widget.onOpenLink!(link.address);
             },
           ),
-        ...state.contextMenuButtonItems,
+        ...items,
+        // Flutter offers it only for text.
+        if (widget.onPaste != null && !items.any((i) => i.type == ContextMenuButtonType.paste))
+          ContextMenuButtonItem(
+            type: ContextMenuButtonType.paste,
+            onPressed: () {
+              state.hideToolbar();
+              unawaited(_paste(SelectionChangedCause.toolbar));
+            },
+          ),
+        if (widget.onAddPicture case final onAdd?)
+          ContextMenuButtonItem(
+            label: 'Add picture',
+            onPressed: () {
+              state.hideToolbar();
+              onAdd();
+            },
+          ),
       ],
     );
+  }
+
+  Future<void> _paste(SelectionChangedCause cause) async {
+    if (await widget.onPaste?.call() ?? false) return;
+    await editableTextKey.currentState?.pasteText(cause);
   }
 
   /// While syntax is hidden, one press of an arrow key must move by something
@@ -275,6 +374,7 @@ class _NoteEditorState extends State<NoteEditor>
       (intent) => widget.controller.step = intent.forward ? 1 : -1,
       () => widget.controller.step = 0,
     ),
+    PasteTextIntent: _Paste((intent) => _paste(intent.cause)),
     UndoTextIntent: _Guarded<UndoTextIntent>(
       (_) => widget.controller.restoring = true,
       () => widget.controller.restoring = false,
@@ -392,7 +492,9 @@ class _Gestures extends TextSelectionGestureDetectorBuilder {
   void onSingleTapUp(TapDragUpDetails details) {
     final at = details.globalPosition;
     final touch = details.kind == PointerDeviceKind.touch;
-    if (_editor.tick(at, touch: touch) || _editor.follow(at, touch: touch)) return;
+    if (_editor.look(at) || _editor.tick(at, touch: touch) || _editor.follow(at, touch: touch)) {
+      return;
+    }
     super.onSingleTapUp(details);
   }
 
@@ -409,6 +511,16 @@ class _Gestures extends TextSelectionGestureDetectorBuilder {
 
   bool _tickAgain(TapDragDownDetails details) =>
       _editor.tick(details.globalPosition, touch: details.kind == PointerDeviceKind.touch);
+}
+
+/// Pastes, once it is known what.
+class _Paste extends Action<PasteTextIntent> {
+  _Paste(this._paste);
+
+  final Future<void> Function(PasteTextIntent intent) _paste;
+
+  @override
+  void invoke(PasteTextIntent intent) => unawaited(_paste(intent));
 }
 
 /// Runs Flutter's own action with something set before and reset after it.

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import 'note_file.dart';
+import 'picture_name.dart';
 
 /// Tells whether a file changed, without reading it.
 typedef Stamp = ({int size, int modified});
@@ -44,6 +45,9 @@ abstract class NoteFiles {
 
   /// The deleted notes, and when their files last changed.
   List<(String, DateTime)> trash();
+
+  /// The paths of all pictures. They are not in [list].
+  List<String> pictures();
 }
 
 bool isNotePath(String path) => p.extension(path).toLowerCase() == '.md';
@@ -151,6 +155,17 @@ class PlainFiles implements NoteFiles {
             p.posix.join(NoteFiles.trashFolder, p.basename(entry.path)),
             entry.statSync().modified,
           ),
+    ];
+  }
+
+  @override
+  List<String> pictures() {
+    final folder = Directory(p.join(root.path, PictureName.folder));
+    if (!folder.existsSync()) return const [];
+    return [
+      for (final entry in folder.listSync(followLinks: false))
+        if (entry is File)
+          ?PictureName.parse('${PictureName.folder}/${p.basename(entry.path)}')?.path,
     ];
   }
 }

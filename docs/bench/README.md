@@ -159,6 +159,39 @@ Speed on the same PC, median, without a window:
 - Not measured: unlocking on a real phone.
 - Again: `bench/encrypt_folder.dart` and `bench/vault_speed.dart` with a passphrase.
 
+## Pictures, 2026-12-31
+
+Windows, 0.8.0, made-up photos. Adding goes from the file on the disk until it is drawn in the note.
+
+| What is added | Stored as | Visible after |
+|---|---|---|
+| Screenshot, 1080 x 1400 | 75 KB PNG | 49 ms |
+| Photo, 12 megapixels, 2 MB | 0.6 MB JPEG | 92 to 112 ms |
+| Photo, 24 megapixels | 1.1 MB JPEG | 172 ms |
+| Photo saved as PNG, 6 megapixels | 1.1 MB JPEG | 511 ms |
+| Empty file, text named .png | refused | |
+
+Typing in a 100 KB note, 95th percentile of a frame in ms, over three places in the note and two runs in turns:
+
+| | Typing | Slowest frame | Scrolling |
+|---|---|---|---|
+| 0.7.0 | 4.1 to 5.3 | 6.9 | 1.3 to 1.5 |
+| 0.8.0, no pictures | 4.2 to 5.1 | 7.0 | 1.1 to 1.5 |
+| 0.8.0, 20 pictures | 3.9 to 4.9 | 20 | 0.9 to 1.4 |
+| 0.8.0, 50 pictures | 4.5 to 5.9 | 22 | 1.2 to 1.4 |
+
+- The slowest frames come once, when the first pictures appear.
+- Only pictures near the screen are kept ready to draw, 64 MB at most unless those in view need more. In the note with
+  50 pictures it was 17 MB.
+- Start, 23 pairs in turns with 0.7.0 and 1,000 notes: 2 ms later in the median of the pairs. Memory 53 MB and
+  processor time are the same, the size on the disk is 31.4 MB against 31.3 MB.
+- The index changed once more after that. The finished build starts in 0.30 s (12 runs). It was not compared again:
+  in a shared folder 0.7.0 now reads all notes again at each start.
+- Android emulator, app closed: 20 of 20 notes with a new picture of 0.5 MB arrived, each run over within 1.2 s. The
+  pictures were then deleted on the computer and came back from the phone identical.
+- Not measured: a real phone and a real network, and Ctrl+V with a real clipboard.
+- Again: `bench/picture_speed.dart`, and `bench/editor_frames.dart` with `TAILLEAF_BENCH_PICTURES=20`.
+
 ## Editor frame time, 2026-12-26
 
 Time to build and draw the frame that shows one change, in milliseconds. Windows 11, Intel

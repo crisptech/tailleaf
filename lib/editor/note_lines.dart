@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import '../vault/picture_name.dart';
 import 'markdown_parser.dart';
 
 /// A note's text with every line parsed, and what editing it means while the
@@ -10,6 +11,9 @@ import 'markdown_parser.dart';
 /// Hidden characters are still in the text, so several places in it look the
 /// same on screen. [settle] picks one of them: outside all marks, but after the
 /// `# ` or `- ` at the start of a line. The cursor only ever stands there.
+///
+/// A picture is one hidden stretch that fills its line. The cursor stands before or
+/// behind it, and nothing ever shares the line with it.
 class NoteLines {
   NoteLines(this.text, this.starts, this.parsed);
 
@@ -64,6 +68,11 @@ class NoteLines {
     return null;
   }
 
+  bool _isPicture(int line) => parsed[line].kind == LineKind.picture;
+
+  /// Whether [line] is drawn instead of written, so that no text can be on it.
+  bool _isDrawn(int line) => _isPicture(line) || parsed[line].kind == LineKind.rule;
+
   // ------------------------------------------------------------------ cursor
 
   /// The hidden characters around [offset], or an empty range.
@@ -91,6 +100,7 @@ class NoteLines {
     if (hidden.isCollapsed) return offset;
     final line = lineAt(offset);
     final start = starts[line];
+    if (_isPicture(line)) return (offset - start) * 2 < endOf(line) - start ? start : endOf(line);
     final first = max(hidden.start, min(bodyOf(line), hidden.end));
     var best = first;
     var depth = 1 << 20;
@@ -117,6 +127,10 @@ class NoteLines {
   /// Moves on in direction [step] when a move from [from] ended at [to] but
   /// would look like no move at all.
   int settleStep(int from, int to, int step) {
+    final line = lineAt(from);
+    if (_isPicture(line) && from == (step > 0 ? starts[line] : endOf(line))) {
+      return step > 0 ? endOf(line) : starts[line];
+    }
     var at = settle(to);
     while (step > 0 ? at <= from : at >= from) {
       final hidden = hiddenAt(at);
@@ -153,7 +167,7 @@ class NoteLines {
     final caret = after.selection.baseOffset;
     if (after.text == text || caret < 0 || !after.selection.isCollapsed) return after;
     final rest = after.text.substring(caret);
-    final end = text.length - rest.length;
+    var end = text.length - rest.length;
     if (end < 0 || !text.startsWith(rest, end)) return after;
     var start = 0;
     final limit = min(end, caret);
@@ -161,11 +175,23 @@ class NoteLines {
       start++;
     }
     final added = after.text.substring(start, caret);
+    if (start < end) {
+      // No part of a picture can go alone.
+      if (_isPicture(lineAt(start))) start = _wholePicture(start, starts[lineAt(start)]);
+      final last = lineAt(end);
+      if (_isPicture(last)) end = _wholePicture(end, endOf(last));
+    }
     if (added.isEmpty) return _delete(start, end, before.extentOffset >= end);
     if (start == end) return added == '\n' ? _enter(start, after) : _insert(start, added, after);
     // Autocorrection inside a word: nothing hidden is involved.
     if (!_touchesHidden(start, end) && !_reveals(start, end, added, after.text)) return after;
     return _replace(start, end, added);
+  }
+
+  /// [offset], or [side] if it is inside a picture.
+  int _wholePicture(int offset, int side) {
+    final line = lineAt(offset);
+    return offset > starts[line] && offset < endOf(line) ? side : offset;
   }
 
   bool _touchesHidden(int start, int end) {
@@ -179,6 +205,7 @@ class NoteLines {
 
   TextEditingValue _insert(int at, String added, TextEditingValue after) {
     final line = lineAt(at);
+    if (_isPicture(line)) return _rewrite(at, at, added, _Repair.none);
     // Text typed on a rule or a closing fence would break it, so it goes below.
     if (parsed[line].kind == LineKind.rule || _closes(line)) {
       final change = _Change(this)..add(endOf(line), '\n$added', caret: true);
@@ -233,10 +260,13 @@ class NoteLines {
       if (parsed[next].kind == LineKind.rule) {
         return (change..cut(start, endOf(next))).apply();
       }
-      if (parsed[line].kind == LineKind.fence || parsed[next].kind == LineKind.fence) {
+      if (parsed[line].kind == LineKind.fence ||
+          parsed[next].kind == LineKind.fence ||
+          _isPicture(line) ||
+          _isPicture(next)) {
         if (backwards && _opens(line)) return _unwrap(line);
         // An empty line beside a code block can go. Joining text to it cannot.
-        final other = parsed[line].kind == LineKind.fence ? next : line;
+        final other = parsed[line].kind == LineKind.fence || _isPicture(line) ? next : line;
         if (parsed[other].kind == LineKind.text && starts[other] == endOf(other)) {
           return (change..cut(start, end)).apply();
         }
@@ -276,7 +306,7 @@ class NoteLines {
     final first = lineAt(start), last = lineAt(end);
     for (final line in {first, last}) {
       final kind = parsed[line].kind;
-      if (kind == LineKind.code || kind == LineKind.fence || kind == LineKind.rule) return false;
+      if (kind == LineKind.code || kind == LineKind.fence || _isDrawn(line)) return false;
     }
     final from = starts[first];
     final newline = after.indexOf('\n', from);
@@ -294,7 +324,9 @@ class NoteLines {
   TextEditingValue _replace(int start, int end, String added) {
     // Text joined to the end of another line leaves its `# ` or `- ` behind.
     final first = lineAt(start), last = lineAt(end);
-    if (last > first && start > starts[first]) end = max(end, bodyOf(last));
+    if (last > first && start > starts[first] && !_isPicture(first) && !_isPicture(last)) {
+      end = max(end, bodyOf(last));
+    }
     for (final repair in _Repair.values) {
       final result = _rewrite(start, end, added, repair);
       if (!_reveals(start, end, added, result.text)) return result;
@@ -305,11 +337,26 @@ class NoteLines {
   /// Replaces a stretch of text. Marks that begin or end in it but belong to text
   /// that stays are kept, so nothing hidden ever comes loose.
   TextEditingValue _rewrite(int start, int end, String added, _Repair repair) {
-    final change = _Change(this)
-      ..cut(start, end)
-      ..add(start, added, caret: true);
     final first = lineAt(start);
     final last = lineAt(end);
+    // A picture that stays keeps its line for itself.
+    var behind = '';
+    if (_isPicture(first) && start == endOf(first)) {
+      final next = '$added${end < text.length ? text[end] : ''}';
+      if (added.isEmpty) {
+        if (next.isNotEmpty && next != '\n') behind = '\n';
+      } else if (!next.startsWith('\n')) {
+        added = '\n$added';
+      }
+    }
+    if (_isPicture(last) && end == starts[last]) {
+      final before = '${start > 0 ? text[start - 1] : ''}$added$behind';
+      if (before.isNotEmpty && !before.endsWith('\n')) behind = '\n';
+    }
+    final change = _Change(this)
+      ..cut(start, end)
+      ..add(start, added, caret: true)
+      ..add(start, behind);
 
     for (var i = first; i <= last; i++) {
       final whole = starts[i] >= start && endOf(i) <= end;
@@ -374,7 +421,7 @@ class NoteLines {
       return i;
     }
 
-    int behind(int at, int limit) {
+    int following(int at, int limit) {
       var i = at;
       while (i < limit) {
         final mark = gone.where((g) => g.$1 <= i && i < g.$2).firstOrNull;
@@ -386,10 +433,10 @@ class NoteLines {
 
     for (final (:pair, :opening, :closing) in staying) {
       final first = opening || added.isEmpty && before(start, pair.openEnd) == pair.openEnd;
-      final last = closing || added.isEmpty && behind(end, pair.closeStart) == pair.closeStart;
+      final last = closing || added.isEmpty && following(end, pair.closeStart) == pair.closeStart;
       kept.add((
         pair: pair,
-        open: first ? behind(end, pair.closeStart) : pair.openEnd,
+        open: first ? following(end, pair.closeStart) : pair.openEnd,
         close: last ? before(start, pair.openEnd) : pair.closeStart,
       ));
     }
@@ -462,7 +509,7 @@ class NoteLines {
             ..add(end, '\n${p.fenceAfter}'))
           .apply();
     }
-    if (p.kind == LineKind.code || p.kind == LineKind.fence || p.kind == LineKind.rule) {
+    if (p.kind == LineKind.code || p.kind == LineKind.fence || _isDrawn(line)) {
       return after;
     }
     final isList = switch (p.kind) {
@@ -523,6 +570,34 @@ class NoteLines {
 
   // ---------------------------------------------------------------- commands
 
+  bool _takesNoMarks(int line) =>
+      const [LineKind.code, LineKind.fence].contains(parsed[line].kind) || _isDrawn(line);
+
+  /// Puts [pictures] on lines of their own: where the cursor is if it is at the start
+  /// of a line, otherwise below. The cursor goes behind them, ready for more text.
+  TextEditingValue addPictures(List<String> pictures, TextSelection selection) {
+    var at = selection.isValid ? selection.end : text.length;
+    var last = lineAt(at);
+    // Inside a code block they would be code, so they go below it.
+    while (last + 1 < parsed.length && parsed[last].fenceAfter != null) {
+      last++;
+    }
+    final p = parsed[last];
+    if (at != starts[last] || p.kind == LineKind.code || p.kind == LineKind.fence) {
+      at = endOf(last);
+    }
+    final before = at == 0 || text[at - 1] == '\n' ? '' : '\n';
+    // A block that nobody closed goes on to the end of the note.
+    final fence = p.fenceAfter == null ? '' : '\n${p.fenceAfter}\n';
+    final hasNext = at < text.length && text[at] == '\n';
+    final added = '${fence.isEmpty ? before : fence}${pictures.join('\n')}${hasNext ? '' : '\n'}';
+    final caret = at + added.length + (hasNext ? 1 : 0);
+    return TextEditingValue(
+      text: text.replaceRange(at, at, added),
+      selection: TextSelection.collapsed(offset: caret),
+    );
+  }
+
   /// Ticks or clears the task on [line].
   TextEditingValue? toggleTask(int line, TextSelection selection) {
     if (parsed[line].kind != LineKind.task) return null;
@@ -540,7 +615,7 @@ class NoteLines {
     final first = lineAt(selection.start), last = lineAt(selection.end);
     final chosen = [
       for (var i = first; i <= last; i++)
-        if (!const [LineKind.code, LineKind.fence, LineKind.rule].contains(parsed[i].kind) &&
+        if (!_takesNoMarks(i) &&
             (first == last || text.substring(starts[i], endOf(i)).trim().isNotEmpty))
           i,
     ];
@@ -579,6 +654,13 @@ class NoteLines {
     bool isCode(ParsedLine line) => line.kind == LineKind.code || line.kind == LineKind.fence;
     if (now.parsed.where(isCode).length != parsed.where(isCode).length) return null;
     return result;
+  }
+
+  /// The picture on the line of [offset], with its place in the text.
+  ({int start, int end, PictureName name})? pictureAt(int offset) {
+    final line = lineAt(offset);
+    final name = parsed[line].picture;
+    return name == null ? null : (start: starts[line], end: endOf(line), name: name);
   }
 
   /// The marks around [offset], as flags of [Mark].
@@ -626,8 +708,7 @@ class NoteLines {
   bool canWriteAt(TextSelection selection) {
     if (!selection.isValid || !selection.isCollapsed) return false;
     final at = selection.start, line = lineAt(at);
-    return !const [LineKind.code, LineKind.fence, LineKind.rule].contains(parsed[line].kind) &&
-        at >= bodyOf(line);
+    return !_takesNoMarks(line) && at >= bodyOf(line);
   }
 
   /// Whether [offset] is just inside the end of text with exactly these marks.
@@ -725,7 +806,7 @@ class NoteLines {
     final line = lineAt(selection.start);
     if (line != lineAt(selection.end)) return null;
     final p = parsed[line];
-    if (const [LineKind.code, LineKind.fence, LineKind.rule].contains(p.kind)) return null;
+    if (_takesNoMarks(line)) return null;
     final offset = starts[line];
     var a = max(selection.start, bodyOf(line)), b = max(selection.end, bodyOf(line));
     final pairs = [for (final pair in p.pairs) pair.shifted(offset)];

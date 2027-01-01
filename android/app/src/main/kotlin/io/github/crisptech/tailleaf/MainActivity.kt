@@ -40,6 +40,7 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Flutter's activity has no newer way")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == AppUpdate.QUESTION) return AppUpdate.answered(this)
+        if (requestCode == Pictures.QUESTION) return Pictures.answered(this, data)
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
     }

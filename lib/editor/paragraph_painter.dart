@@ -6,7 +6,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 
+import '../vault/picture_name.dart';
 import 'line_look.dart';
+import 'picture_cache.dart';
 
 /// Lays out text one line of the note at a time, and only the lines that
 /// changed.
@@ -326,9 +328,16 @@ class ParagraphPainter implements TextPainter {
   /// Paints only the lines that touch [top] to [bottom], measured from the top
   /// of the text.
   void paintBetween(Canvas canvas, Offset offset, double top, double bottom) {
+    var hasPictures = false;
     for (var i = _lineAtY(top); i < _lines.length && _tops[i] < bottom; i++) {
       final line = _lines[i];
       final at = offset.translate(line.indent, _tops[i]);
+      if (line.picture case final rect?) {
+        if (!hasPictures) line.look!.pictures?.beginFrame();
+        hasPictures = true;
+        _drawings.picture(canvas, line, rect.shift(at), _textDirection, _textScaler);
+        continue;
+      }
       if (line.look != null) _drawings.front(canvas, line, at, _textDirection, _textScaler);
       line.painter.paint(canvas, at);
     }
@@ -395,6 +404,9 @@ class ParagraphPainter implements TextPainter {
   @override
   Offset getOffsetForCaret(TextPosition position, Rect caretPrototype) {
     final i = _lineAt(position.offset);
+    if (_lines[i].caretAt(position.offset - _starts[i]) case final caret?) {
+      return caret.topLeft.translate(0, _tops[i]);
+    }
     return _lines[i]
         .painter
         .getOffsetForCaret(_inside(i, position), caretPrototype)
@@ -404,6 +416,7 @@ class ParagraphPainter implements TextPainter {
   @override
   double getFullHeightForCaret(TextPosition position, Rect caretPrototype) {
     final i = _lineAt(position.offset);
+    if (_lines[i].caretAt(position.offset - _starts[i]) case final caret?) return caret.height;
     return _lines[i]
         .painter
         .getFullHeightForCaret(_inside(i, position), caretPrototype);
@@ -438,6 +451,13 @@ class ParagraphPainter implements TextPainter {
     for (; i < _lines.length; i++) {
       if (_starts[i] >= selection.end || _tops[i] >= bottom) break;
       final y = _tops[i];
+      if (_lines[i].picture case final rect?) {
+        if (selection.start < _starts[i] + _lines[i].textLength) {
+          boxes.add(TextBox.fromLTRBD(
+              rect.left, rect.top + y, rect.right, rect.bottom + y, TextDirection.ltr));
+        }
+        continue;
+      }
       final inside = TextSelection(
         baseOffset: math.max(selection.start - _starts[i], 0),
         extentOffset: math.min(selection.end - _starts[i], _lines[i].length),
@@ -462,6 +482,11 @@ class ParagraphPainter implements TextPainter {
   @override
   TextPosition getPositionForOffset(Offset offset) {
     final i = _lineAtY(offset.dy);
+    if (_lines[i].picture case final rect?) {
+      final y = offset.dy - _tops[i];
+      final before = y < rect.top || y <= rect.bottom && offset.dx < rect.center.dx;
+      return TextPosition(offset: _starts[i] + (before ? 0 : _lines[i].textLength));
+    }
     final position =
         _lines[i].painter.getPositionForOffset(offset.translate(-_lines[i].indent, -_tops[i]));
     return TextPosition(
@@ -492,6 +517,9 @@ class ParagraphPainter implements TextPainter {
   TextRange getWordBoundary(TextPosition position) {
     final i = _lineAt(position.offset);
     var inside = _inside(i, position);
+    if (_lines[i].picture != null && inside.offset < _lines[i].textLength) {
+      return TextRange(start: _starts[i], end: _starts[i] + _lines[i].textLength);
+    }
     if (inside.offset == 0 && inside.affinity == TextAffinity.upstream) {
       // Looking back from the start of a line finds the break before it.
       if (i > 0) {
@@ -526,6 +554,20 @@ class ParagraphPainter implements TextPainter {
       final line = _lines[i];
       if (line.length == 0 && _lines.length > 1) {
         all.add(_emptyLine(i, all.length));
+        continue;
+      }
+      if (line.picture case final rect?) {
+        all.add(ui.LineMetrics(
+          hardBreak: true,
+          ascent: rect.bottom,
+          descent: line.height - rect.bottom,
+          unscaledAscent: rect.bottom,
+          height: line.height,
+          width: rect.width,
+          left: 0,
+          baseline: rect.bottom + _tops[i],
+          lineNumber: all.length,
+        ));
         continue;
       }
       for (final m in line.metrics) {
@@ -635,12 +677,45 @@ class _Line {
   double? _baseline;
   double get baseline => _baseline ??= painter.computeLineMetrics().first.baseline;
 
+  /// Without the line break.
+  int get textLength => hasBreak ? length - 1 : length;
+
+  /// Where the picture is, if this line is one, measured from the top of the line.
+  Rect? picture;
+
+  /// How tall a picture may get. A photo taken upright would fill the window.
+  static const _tallest = 560.0;
+
+  static Size _pictureSize(PictureName name, double width) {
+    var scale = math.min(1.0, _tallest / name.height);
+    if (name.width * scale > width) scale = width / name.width;
+    return Size(
+      math.max(1, name.width * scale).roundToDouble(),
+      math.max(1, name.height * scale).roundToDouble(),
+    );
+  }
+
+  /// Beside a picture the cursor is as tall as text: at the top before it, at the
+  /// bottom behind it. Null for other lines.
+  Rect? caretAt(int offset) {
+    final rect = picture;
+    if (rect == null) return null;
+    final tall = math.min(rect.height, em * 1.5);
+    return offset < textLength
+        ? Rect.fromLTWH(0, rect.top, 0, tall)
+        : Rect.fromLTWH(rect.right + 1, rect.bottom - tall, 0, tall);
+  }
+
   /// The number of a list item, laid out once.
   TextPainter? number;
+
+  /// Why a picture cannot be seen.
+  TextPainter? note;
 
   void dispose() {
     painter.dispose();
     number?.dispose();
+    note?.dispose();
   }
 
   double width = 0;
@@ -665,6 +740,13 @@ class _Line {
     width = painter.width + indent;
     height = painter.height;
     if (hasBreak) height -= painter.computeLineMetrics().last.height;
+    if (look?.picture case final name?) {
+      final space = em * 0.4;
+      final size = _pictureSize(name, maxWidth.isFinite ? math.max(1, maxWidth) : _tallest);
+      picture = Offset(0, space) & size;
+      width = size.width;
+      height = size.height + space * 2;
+    }
     _minWidth = minWidth;
     _maxWidth = maxWidth;
   }
@@ -737,6 +819,41 @@ class _Drawings {
         );
       }
     }
+  }
+
+  static final _smooth = Paint()..filterQuality = FilterQuality.medium;
+
+  void picture(Canvas canvas, _Line line, Rect area, TextDirection? direction, TextScaler scaler) {
+    final look = line.look!;
+    final (state, image) =
+        look.pictures?.get(look.picture!, area.size) ?? (PictureState.missing, null);
+    if (image != null) {
+      final whole = Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble());
+      canvas.drawImageRect(image, whole, area, _smooth);
+      return;
+    }
+    canvas.drawRect(area, Paint()..color = look.box);
+    final text = switch (state) {
+      PictureState.missing => 'This picture is not on this device yet',
+      PictureState.damaged => 'This picture is damaged',
+      // It takes a moment. Words that flash up would only disturb.
+      _ => null,
+    };
+    if (text == null) return;
+    if (line.note?.text?.toPlainText() != text) {
+      line.note?.dispose();
+      line.note = TextPainter(
+        text: TextSpan(text: text, style: line.painter.text!.style?.copyWith(color: look.quiet)),
+        textAlign: TextAlign.center,
+        textDirection: direction,
+        textScaler: scaler,
+        maxLines: 3,
+        ellipsis: '\u2026',
+      );
+    }
+    final note = line.note!..layout(maxWidth: math.max(0, area.width - 2 * line.em));
+    if (note.height > area.height) return;
+    note.paint(canvas, area.center - Offset(note.width / 2, note.height / 2));
   }
 
   /// Bullets, numbers and tick boxes, to the left of the text.

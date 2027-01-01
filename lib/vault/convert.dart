@@ -9,6 +9,7 @@ import 'key_file.dart';
 import 'note_file.dart';
 import 'note_files.dart';
 import 'note_index.dart';
+import 'picture_name.dart';
 import 'sealed_files.dart';
 import 'vault.dart' show VaultException;
 
@@ -34,9 +35,12 @@ class Converter {
 
   SealedFiles _sealed(VaultKeys keys) => SealedFiles(_root, place.sealedFolder, keys);
 
-  /// All readable notes, the deleted ones too.
-  static List<String> _plainNotes(PlainFiles files) =>
-      [...files.list(const []).keys, for (final (path, _) in files.trash()) path];
+  /// All readable notes, the deleted ones too, and pictures.
+  static List<String> _plainNotes(PlainFiles files) => [
+        ...files.list(const []).keys,
+        for (final (path, _) in files.trash()) path,
+        ...files.pictures(),
+      ];
 
   static bool _same(Uint8List a, Uint8List b) {
     if (a.length != b.length) return false;
@@ -49,6 +53,7 @@ class Converter {
   /// Puts [bytes] at [path], or beside it if something else is there. If the same
   /// is there already, nothing happens. Reads it back.
   static void _put(NoteFiles files, String path, Uint8List bytes, DateTime modified) {
+    if (PictureName.parse(path) != null) return _putPicture(files, path, bytes);
     final folder = p.posix.dirname(path);
     final name = p.posix.basenameWithoutExtension(path);
     for (var i = 1;; i++) {
@@ -71,6 +76,19 @@ class Converter {
         throw const VaultException('The disk did not keep a note as it was written.');
       }
       return;
+    }
+  }
+
+  /// The name of a picture means its content, so whatever else is there is damaged.
+  static void _putPicture(NoteFiles files, String path, Uint8List bytes) {
+    try {
+      if (files.exists(path) && _same(files.read(path), bytes)) return;
+    } on FileSystemException {
+      // Replaced below.
+    }
+    files.write(path, bytes);
+    if (!_same(files.read(path), bytes)) {
+      throw const VaultException('The disk did not keep a picture as it was written.');
     }
   }
 
@@ -216,8 +234,10 @@ class Converter {
         insist(entry.deleteSync);
       }
     }
-    final trash = Directory(p.join(folder.path, NoteFiles.trashFolder));
-    if (trash.existsSync() && trash.listSync().isEmpty) trash.deleteSync();
+    for (final name in [NoteFiles.trashFolder, PictureName.folder]) {
+      final inside = Directory(p.join(folder.path, name));
+      if (inside.existsSync() && inside.listSync().isEmpty) inside.deleteSync();
+    }
     if (folder.listSync().isEmpty) folder.deleteSync();
   }
 
@@ -234,7 +254,11 @@ class Converter {
     try {
       if (file.isClearing) finishTurningOn(keys);
       final sealed = _sealed(keys);
-      final notes = [...sealed.list(const []).keys, for (final (path, _) in sealed.trash()) path];
+      final notes = [
+        ...sealed.list(const []).keys,
+        for (final (path, _) in sealed.trash()) path,
+        ...sealed.pictures(),
+      ];
       if (sealed.damaged.isNotEmpty) {
         throw VaultException('${sealed.damaged.length} files in the folder Encrypted cannot be '
             'opened, so nothing was changed. Move them away first: '
