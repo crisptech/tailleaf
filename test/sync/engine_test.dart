@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -10,10 +11,12 @@ import 'package:tailleaf/sync/sync_engine.dart';
 import 'package:tailleaf/sync/sync_state.dart';
 import 'package:tailleaf/update/updater.dart';
 import 'package:tailleaf/vault/key_file.dart';
+import 'package:tailleaf/vault/picture_name.dart';
 import 'package:tailleaf/vault/vault.dart';
 import 'package:tailleaf/vault/vault_service.dart';
 
 import '../update/maker.dart';
+import '../vault/fake_pictures.dart';
 
 /// Two complete apps without screens, connected over real sockets on this computer.
 void main() {
@@ -46,6 +49,8 @@ void main() {
     home.deleteSync(recursive: true);
   });
 
+  String boxes(String name) => p.join(home.path, '$name-boxes');
+
   Future<VaultService> start(String name,
       {bool mobile = false,
       String? shown,
@@ -67,6 +72,7 @@ void main() {
         ports: at ?? ports,
         update: update,
         asleep: asleep,
+        boxes: boxes(name),
       ),
     );
     running.add(service);
@@ -158,6 +164,69 @@ void main() {
     // ignore: avoid_print
     print('from save to file on the other device: median ${delays[15]} ms, worst ${delays.last} ms');
     expect(delays[15], lessThan(200));
+  });
+
+  test('a note moved into a private folder reaches the other device sealed', () async {
+    final pc = await start('PC');
+    final phone = await start('Phone', mobile: true);
+    final picture = await pc.addPicture(fakePicture(5, length: 600000));
+    final note = await pc.create('My diary\nvery hidden\n$picture');
+    final other = await pc.create('stays here');
+    await pair(pc, phone);
+    await until(() async => (await phone.list()).length == 2, 'both notes');
+    final shown = PictureName.all(note.content.text).single;
+    await until(() => file('Phone', shown).existsSync(), 'the picture');
+
+    await BoxService.make(boxes('PC'), 'red lamp', '482913');
+    await pc.sync!.lettersChanged();
+    Future<BoxService> open(String name) async {
+      final ids = await BoxService.find(boxes(name), 'red lamp');
+      final box = await BoxService.start(
+          BoxSetup(home: boxes(name), ids: ids, name: name, mobile: name == 'Phone'),
+          secret: '482913');
+      running.add(box);
+      await box.refresh();
+      return box;
+    }
+
+    final private = await open('PC');
+    private.written.listen((_) => pc.sync!.lettersChanged());
+    final taken = await pc.take(note.path);
+    final letter = await private.moveIn(taken);
+    expect(await pc.sync!.moveAway(taken, letter), isTrue);
+    await pc.sync!.movedAway();
+    expect(await pc.sync!.moveAway(taken, letter), isFalse);
+    expect([for (final n in await pc.list()) n.path], [other.path]);
+    await until(() => !file('Phone', note.path).existsSync(), 'gone from the phone');
+    await until(() => !file('Phone', shown).existsSync(), 'the picture gone as well');
+    expect(await phone.trash(), isEmpty);
+    expect((await phone.list()).single.path, other.path);
+    expect(phone.sync!.state!.devices.single.left, 0);
+
+    // Nothing of it can be found in any file of either device.
+    await Future<void>.delayed(const Duration(milliseconds: 1300));
+    for (final entry in home.listSync(recursive: true).whereType<File>()) {
+      expect(entry.path.toLowerCase(), isNot(contains('diary')));
+      if (p.extension(entry.path) == '.dll') continue;
+      final text = latin1.decode(entry.readAsBytesSync());
+      for (final secret in ['diary', 'hidden', 'red lamp', shown, '482913']) {
+        expect(text.contains(secret), isFalse, reason: '$secret in ${entry.path}');
+      }
+    }
+
+    final there = await open('Phone');
+    there.written.listen((_) => phone.sync!.lettersChanged());
+    await until(() async => (await there.list()).length == 1, 'in the other private folder');
+    final moved = await there.open((await there.list()).single.path);
+    expect(moved.content.text, note.content.text);
+    expect(await there.picture(shown), hasLength(600000));
+
+    // From now on each save arrives, while both are open.
+    pc.sync!.letters.listen((_) => private.readLetters());
+    await there.save(moved, '${moved.content.text}\nfrom the phone');
+    await until(
+        () async => (await private.open(taken.path)).content.text.endsWith('from the phone'),
+        'a change comes back');
   });
 
   test('changes made apart are joined after a restart', () async {

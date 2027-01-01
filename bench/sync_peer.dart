@@ -5,7 +5,9 @@
 /// With the folder of an update in TAILLEAF_UPDATES it offers that to the phone.
 ///
 /// Shows a pairing code if no device is paired, then prints every change. Lines
-/// typed here: "w PATH TEXT" adds a line to a note, "q" ends it.
+/// typed here: "w PATH TEXT" adds a line to a note, "q" ends it. "box WORD PIN" opens a
+/// private folder, or makes one, then "p TEXT" writes a note in it and "in PATH" moves
+/// one there.
 library;
 
 import 'dart:convert';
@@ -33,6 +35,7 @@ Future<void> main(List<String> args) async {
       bookFile: p.join(data, 'sync.db'),
       name: 'Test PC',
       mobile: false,
+      boxes: p.join(data, 'boxes'),
       address: args.elementAtOrNull(1),
       shownAddress: args.elementAtOrNull(2),
       update: updates == null
@@ -65,15 +68,52 @@ Future<void> main(List<String> args) async {
     await sync.states.firstWhere((state) => state.code != null);
     say('code ${sync.state!.code}');
   }
+  BoxService? box;
+  final boxes = p.join(data, 'boxes');
+  sync.letters.listen((id) {
+    say('letters for a private folder');
+    if (box?.box == id) box!.readLetters();
+  });
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     if (line == 'q') break;
     final parts = line.split(' ');
+    switch (parts) {
+      case ['box', final word, final pin]:
+        var ids = await BoxService.find(boxes, word);
+        if (ids.isEmpty) {
+          await BoxService.make(boxes, word, pin);
+          ids = await BoxService.find(boxes, word);
+        }
+        box = await BoxService.start(
+            BoxSetup(home: boxes, ids: ids, name: 'Test PC', mobile: false),
+            secret: pin);
+        box.written.listen((_) => sync.lettersChanged());
+        box.changes.listen((_) async => say('private: ${[
+              for (final n in await box!.list())
+                jsonEncode((await box!.open(n.path)).content.text),
+            ]}'));
+        await box.refresh();
+        await sync.lettersChanged();
+        say('private folder open');
+        continue;
+      case ['p', ...final words]:
+        final note = await box!.create(words.join(' '));
+        say('private note "${note.path}" written');
+        continue;
+      case ['in', final path]:
+        final note = await service.take(path);
+        final gone = await sync.moveAway(note, await box!.moveIn(note));
+        await sync.movedAway();
+        say('moved $path: $gone');
+        continue;
+    }
     if (parts.first != 'w' || parts.length < 3) continue;
     final note = await service.open(parts[1]);
     say('saving');
     await service.save(note, '${note.content.text}\n${parts.skip(2).join(' ')}');
     say('saved');
   }
+  await box?.stop();
   await service.stop();
   exit(0);
 }

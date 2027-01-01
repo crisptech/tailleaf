@@ -21,8 +21,16 @@ class NoteListPane extends StatelessWidget {
     this.onSync,
     this.onLock,
     this.onUpdate,
+    this.onSearch,
+    this.onMove,
     this.narrow = false,
   });
+
+  /// Gets every search that was finished with Enter.
+  final ValueChanged<String>? onSearch;
+
+  /// Only in a private folder: brings notes in.
+  final VoidCallback? onMove;
 
   final NotesModel model;
   final TextEditingController search;
@@ -48,11 +56,23 @@ class NoteListPane extends StatelessWidget {
         right: false,
         child: Column(
           children: [
+            if (onMove != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 8, 0),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text('Private', style: Type.strong.copyWith(color: p.accent)),
+                    ),
+                    TextButton(onPressed: onMove, child: const Text('Move notes here')),
+                  ],
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 12, 8, 8),
               child: Row(
                 children: [
-                  Expanded(child: _SearchField(controller: search, focus: searchFocus, model: model, onOpen: onOpen)),
+                  Expanded(child: _SearchField(controller: search, focus: searchFocus, model: model, onOpen: onOpen, onSearch: onSearch)),
                   const SizedBox(width: 4),
                   if (!narrow)
                     IconButton(
@@ -194,8 +214,10 @@ class _SearchField extends StatelessWidget {
     required this.focus,
     required this.model,
     required this.onOpen,
+    this.onSearch,
   });
 
+  final ValueChanged<String>? onSearch;
   final TextEditingController controller;
   final FocusNode focus;
   final NotesModel model;
@@ -208,7 +230,14 @@ class _SearchField extends StatelessWidget {
       controller: controller,
       focusNode: focus,
       onChanged: model.search,
-      onSubmitted: (_) {
+      // The keyboard of a phone would offer a secret word again later.
+      autocorrect: false,
+      enableSuggestions: false,
+      enableIMEPersonalizedLearning: false,
+      // Without a focus no shortcut would work. On a phone the keyboard has to go.
+      onEditingComplete: device.isMobile ? null : () {},
+      onSubmitted: (text) {
+        onSearch?.call(text);
         final found = model.results;
         if (found != null && found.isNotEmpty) onOpen(found.first.path);
       },

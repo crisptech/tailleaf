@@ -27,7 +27,8 @@ class FormatBar extends StatelessWidget {
           listenable: controller,
           builder: (context, _) {
             final kind = controller.lineKind;
-            Widget button(String name, IconData icon, bool on, VoidCallback press) => Expanded(
+            final inTable = controller.isInTable;
+            Widget button(String name, IconData icon, bool on, VoidCallback? press) => Expanded(
                   child: IconButton(
                     onPressed: press,
                     isSelected: on,
@@ -39,17 +40,33 @@ class FormatBar extends StatelessWidget {
             return Row(
               children: [
                 button('Heading', Icons.title, kind == LineKind.heading,
-                    () => controller.toggleLines(LineKind.heading)),
+                    inTable ? null : () => controller.toggleLines(LineKind.heading)),
                 button('Bold', Icons.format_bold, controller.marks(Mark.bold),
                     () => controller.toggleMark(Mark.bold)),
                 button('Italic', Icons.format_italic, controller.marks(Mark.italic),
                     () => controller.toggleMark(Mark.italic)),
                 button('List', Icons.format_list_bulleted, kind == LineKind.bullet,
-                    () => controller.toggleLines(LineKind.bullet)),
+                    inTable ? null : () => controller.toggleLines(LineKind.bullet)),
                 button('Tick box', Icons.check_box_outlined, kind == LineKind.task,
-                    () => controller.toggleLines(LineKind.task)),
+                    inTable ? null : () => controller.toggleLines(LineKind.task)),
                 if (onPicture case final add?)
                   button('Add picture', Icons.image_outlined, false, add),
+                if (inTable)
+                  Expanded(
+                    child: PopupMenuButton<VoidCallback>(
+                      tooltip: 'Table',
+                      icon: Icon(Icons.table_chart_outlined, size: 22, color: p.accent),
+                      // The keyboard stays open.
+                      requestFocus: false,
+                      onSelected: (run) => run(),
+                      itemBuilder: (_) => [
+                        for (final (:name, :run) in controller.tableCommands)
+                          PopupMenuItem(value: run, child: Text(name)),
+                      ],
+                    ),
+                  )
+                else
+                  button('Add table', Icons.table_chart_outlined, false, controller.addTable),
               ],
             );
           },

@@ -220,6 +220,47 @@ void main() {
     }
   });
 
+  testWidgets('tables that were edited stand where new ones would (1,500 edits)', (tester) async {
+    await start(tester);
+    final random = Random(12);
+    final kept = ParagraphPainter(textDirection: TextDirection.ltr);
+    addTearDown(kept.dispose);
+    var controller = MarkdownController();
+    const pieces = ['x', 'wonderful ', ' ', '|', '\n', '**', '| a | b |\n', '\n\n', 'i'];
+    for (var i = 0; i < 1500; i++) {
+      if (i % 150 == 0) {
+        String row(int most) =>
+            '|${[for (var c = 0; c < 3; c++) ' ${'word ' * random.nextInt(most)}'].join('|')}|\n';
+        controller.dispose();
+        controller = MarkdownController(
+            text: '${row(3)}|---|:-:|--:|\n${[for (var r = 0; r < 8; r++) row(r == 3 ? 14 : 4)].join()}\nend');
+      }
+      final text = controller.text;
+      // Mostly letters in one place, as somebody types.
+      final at = i % 30 < 20 ? min(text.length, 3 + i % 30) : random.nextInt(text.length + 1);
+      controller.text = i % 30 < 20
+          ? text.replaceRange(at, at, 'w')
+          : random.nextInt(3) == 0
+              ? text.replaceRange(at, min(text.length, at + random.nextInt(9)), '')
+              : text.replaceRange(at, at, pieces[random.nextInt(pieces.length)]);
+      final width = i % 100 < 80 ? 400.0 : 260.0;
+      final fresh = ParagraphPainter(textDirection: TextDirection.ltr);
+      for (final p in [kept, fresh]) {
+        p
+          ..text = span(controller)
+          ..layout(minWidth: width, maxWidth: width);
+      }
+      expect(kept.height, fresh.height, reason: 'edit $i');
+      for (var k = 0; k <= controller.text.length; k += 2) {
+        final position = TextPosition(offset: k);
+        expect(kept.getOffsetForCaret(position, _caret), fresh.getOffsetForCaret(position, _caret),
+            reason: 'edit $i, offset $k in\n${controller.text}');
+      }
+      fresh.dispose();
+    }
+    controller.dispose();
+  });
+
   testWidgets('one key in a 100 KB note lays out one line', (tester) async {
     await start(tester);
     final (ours, _) = painters();

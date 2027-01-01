@@ -96,17 +96,18 @@ Future<bool> canUseFingerprint() async {
 
 /// Asks for a finger and returns [secret] encrypted with a new key that only opens
 /// for a fingerprint. Throws a [PlatformException], its code says why.
-Future<Uint8List> keepBehindFingerprint(Uint8List secret) async =>
-    (await _channel.invokeMethod<Uint8List>('fingerprintKeep', secret))!;
+/// [name] is the one of the key.
+Future<Uint8List> keepBehindFingerprint(String name, Uint8List secret) async =>
+    (await _channel.invokeMethod<Uint8List>('fingerprintKeep', [name, secret]))!;
 
 /// Asks for a finger and returns what was given to [keepBehindFingerprint], in a list
 /// that can be cleared.
-Future<Uint8List> openWithFingerprint(Uint8List kept) async =>
-    Uint8List.fromList((await _channel.invokeMethod<Uint8List>('fingerprintOpen', kept))!);
+Future<Uint8List> openWithFingerprint(String name, Uint8List kept) async => Uint8List.fromList(
+    (await _channel.invokeMethod<Uint8List>('fingerprintOpen', [name, kept]))!);
 
 /// Throws that key away.
-Future<void> forgetFingerprintKey() async {
-  if (isMobile) await _channel.invokeMethod<void>('fingerprintForget').catchError((_) {});
+Future<void> forgetFingerprintKey(String name) async {
+  if (isMobile) await _channel.invokeMethod<void>('fingerprintForget', name).catchError((_) {});
 }
 
 /// Whether the drive that holds [folder] is encrypted. Null if Windows does not say.
@@ -223,6 +224,7 @@ void listen({
   required void Function() onShown,
   required void Function() onReplaced,
   required void Function() onLock,
+  required void Function() onScreenOff,
   required Future<void> Function() onSync,
   required void Function() onStopSync,
 }) {
@@ -231,6 +233,7 @@ void listen({
     if (call.method == 'sync') await onSync();
     if (call.method == 'stopSync') onStopSync();
     if (call.method == 'lock') onLock();
+    if (call.method == 'screenOff') onScreenOff();
     if (call.method == 'newNote') onNewNote();
     if (call.method == 'hidden') onHidden();
     if (call.method == 'shown') onShown();

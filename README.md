@@ -21,7 +21,8 @@ phones for long yet. Keep a copy of notes that matter.**
 - Pictures in notes: paste a screenshot or a copied picture file with Ctrl+V, or right-click and choose **Add picture**.
   On the phone, press the picture button above the keyboard. Click or tap a picture to see it large. They sync
   like notes. See [Pictures](#pictures).
-- On the phone, buttons above the keyboard make headings, bold, italic, lists and tick boxes, and add pictures.
+- Tables that look like tables, and that you type into. See [Tables](#tables).
+- On the phone, buttons above the keyboard make headings, bold, italic, lists, tick boxes and tables, and add pictures.
 - Tap a link to open it. On Windows, hold Ctrl and click. To change its address, show the Markdown.
 - One button shows the Markdown itself, for example to change the address of a link.
 - Notes save themselves.
@@ -36,6 +37,7 @@ phones for long yet. Keep a copy of notes that matter.**
   switches this off.
 - Encrypt the notes on a device with a passphrase, if you like, and open them on the phone with your
   fingerprint. See [Encrypted notes](#encrypted-notes).
+- Keep some notes in a hidden private folder that only a secret word opens. See [Private folder](#private-folder).
 - Light and dark theme.
 
 | Key | Does |
@@ -44,11 +46,10 @@ phones for long yet. Keep a copy of notes that matter.**
 | Ctrl+F | Search. Enter opens the first result, Esc clears |
 | Ctrl+B, Ctrl+I | Bold, italic |
 | Ctrl+/ | Show or hide the Markdown |
-| Ctrl+L | Lock encrypted notes |
+| Ctrl+L | Lock encrypted notes, close the private folder |
+| Tab, Shift+Tab | In a table: next cell, cell before |
 | Ctrl+, | Settings |
 | Ctrl+V | Paste text, a screenshot or copied picture files |
-
-Tables are shown as they are typed.
 
 ## Install
 
@@ -105,6 +106,21 @@ the same way; pair each one with each other one.
 - Moving GIFs show their first picture. Which kinds of files Windows can read, such as HEIC from some phones, depends
   on the extensions installed there.
 
+## Tables
+
+- On Windows, right-click and choose **Add table**. On the phone, press the table button above the keyboard. Inside a
+  table, the same places add and remove rows and columns, or the whole table.
+- Tab goes to the next cell and adds a row after the last one. Enter goes to the cell below, and ends the table
+  in an empty last row.
+- Typing a table in Markdown works as well: a row such as `| Name | Price |`, then `|---|---|` and Enter. `:---:` centers a
+  column and `---:` puts it on the right.
+- Bold, links, code and strikethrough work in cells. Long text wraps inside its cell.
+- A table is never wider than the note, so many columns get narrow on a phone.
+- If both devices changed different cells or rows, both changes stay. If both changed the same words, the other version
+  stands below the table.
+- Rows need at least one `|`. Cells copied from Excel do not become a table, and tables inside lists or quotes are
+  shown as they are typed.
+
 ## Encrypted notes
 
 **Settings, Encryption, Encrypt notes** encrypts everything Tailleaf keeps on this device: text, pictures, titles, file
@@ -137,6 +153,41 @@ works for an accepted fingerprint. The passphrase itself is never kept.
 The notes are encrypted with XChaCha20-Poly1305 and the passphrase is stretched with Argon2id, both from
 [libsodium](https://libsodium.org). The index is encrypted by
 [SQLite3 Multiple Ciphers](https://utelle.github.io/SQLite3MultipleCiphers/).
+
+## Private folder
+
+**Settings, Make a private folder** makes a second, encrypted place for notes that nobody who uses your device should
+find. You choose a secret word, and a PIN or a passphrase.
+
+- To open it, type the secret word in the search box and press Enter. Then the lock appears. Any other word is only a
+  search. No button, number or message says whether there is such a folder, and **Make a private folder** always makes
+  another one, each with its own key.
+- Inside, everything works as usual: search, pictures, tables and deleted notes. **Private** stands at the top. **Move notes
+  here** takes normal notes in and removes the readable ones on all your devices.
+- It syncs to your paired devices even while it is locked there. They carry the encrypted notes without being
+  able to read them. Open it there with the same word and the same PIN or passphrase.
+- It closes with Ctrl+L, when you close the window, when the computer sleeps, and after 5 minutes without a key or a
+  click. On the phone it closes one minute after you leave the app, when the screen goes off, and with the back button,
+  and the list of open apps shows an empty page instead.
+- In its own settings you can change the word and the passphrase, for all devices, and open it with your fingerprint
+  after the secret word.
+
+Know before you use it:
+
+- It is hidden from people who use your device or look over your shoulder. Somebody who searches the disk can see
+  that there are encrypted files, how many, how large and when they changed, but not what is in them.
+- A PIN is weak against somebody who copies those files, because a fast computer can try out every PIN. Use a
+  passphrase against that.
+- Without the word and the PIN, passphrase or recovery key, nobody can open it. Nobody can help with that.
+- All devices need 0.9.0 or later. Older ones get nothing. They keep a readable copy of a note that you moved in among their
+  deleted notes, so update them first.
+- It is kept with the data of the app, not in the notes folder. On the phone, removing the app removes it. A backup of
+  the notes folder does not contain it.
+- If your normal notes are encrypted, it syncs while those are unlocked.
+- A note that was readable before can remain in backups, and on the disk until it is written over.
+
+Every version of a private note goes to the other devices as a letter: the name on it is a random-looking code, and a
+signature proves that it came from somebody with the key. The encryption is the one of [encrypted notes](#encrypted-notes).
 
 ## Good to know
 

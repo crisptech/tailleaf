@@ -24,6 +24,9 @@ abstract interface class NoteStore {
   /// The deleted notes, the last one first.
   Future<List<TrashedNote>> trash();
 
+  /// Everything about a note, to put it into a private folder.
+  Future<MovingNote> take(String path);
+
   /// Stores a picture and returns the line of a note that shows it.
   Future<String> addPicture(Uint8List bytes);
 
@@ -46,11 +49,38 @@ abstract interface class NoteStore {
   SyncControl? get sync;
 }
 
+/// What only a private folder has.
+abstract interface class PrivateStore implements NoteStore {
+  /// Which one it is.
+  String get box;
+
+  /// Fires when there is something new for the other devices.
+  Stream<void> get written;
+
+  /// Takes in what came from them.
+  Future<void> readLetters();
+
+  /// Takes in a note from outside, and returns the letter that it went with. When this
+  /// completes, it was read back from the disk.
+  Future<String> moveIn(MovingNote note);
+}
+
 /// What the screens need from sync.
 abstract interface class SyncControl {
   /// Null until sync has started.
   SyncState? get state;
   Stream<SyncState> get states;
+
+  /// Fires with the private folder that something came for.
+  Stream<String> get letters;
+
+  /// Another private folder was made, or the open one has something to send.
+  Future<void> lettersChanged();
+
+  /// Removes [note], which is in a private folder now, here and on all devices. False
+  /// if it was changed meanwhile. Call [movedAway] after the last one.
+  Future<bool> moveAway(MovingNote note, String letter);
+  Future<void> movedAway();
 
   /// Makes this device ready to pair, and ends that.
   Future<void> openPairing();

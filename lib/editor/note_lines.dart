@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 import '../vault/picture_name.dart';
 import 'markdown_parser.dart';
 
+part 'table_edits.dart';
+
 /// A note's text with every line parsed, and what editing it means while the
 /// Markdown syntax is hidden.
 ///
@@ -15,9 +17,23 @@ import 'markdown_parser.dart';
 /// A picture is one hidden stretch that fills its line. The cursor stands before or
 /// behind it, and nothing ever shares the line with it.
 class NoteLines {
-  NoteLines(this.text, this.starts, this.parsed);
+  NoteLines(this.text, this.starts, this.parsed, {this.draft}) : _isCell = false;
 
-  factory NoteLines.of(String text) {
+  /// The text of one cell of a table, to be edited on its own.
+  NoteLines._cell(this.text)
+      : starts = const [0],
+        parsed = [parseCell(text)],
+        draft = null,
+        _isCell = true;
+
+  /// One line of a table, seen on its own. [as] is the same line in its table.
+  NoteLines._rowOf(this.text, ParsedLine as)
+      : starts = const [0],
+        parsed = [parseTableLine(text, as.kind, as.aligns!)],
+        draft = null,
+        _isCell = false;
+
+  factory NoteLines.of(String text, {int? draft}) {
     final starts = <int>[];
     final parsed = <ParsedLine>[];
     String? fence;
@@ -28,14 +44,29 @@ class NoteLines {
       starts.add(start);
       parsed.add(line);
       fence = line.fenceAfter;
-      if (newline < 0) return NoteLines(text, starts, parsed);
+      if (newline < 0) break;
       start = newline + 1;
     }
+    final lines = NoteLines(text, starts, parsed, draft: draft);
+    findTables(
+      parsed,
+      (i, kind, aligns, context) =>
+          parseTableLine(text.substring(starts[i], lines.endOf(i)), kind, aligns, context),
+      draft: draft,
+    );
+    return lines;
   }
 
   final String text;
   final List<int> starts;
   final List<ParsedLine> parsed;
+
+  /// The line that is still being written, so that it does not make a table yet.
+  final int? draft;
+
+  final bool _isCell;
+
+  ParsedLine _parse(String line) => _isCell ? parseCell(line) : parseLine(line);
 
   int lineAt(int offset) {
     var low = 0;
@@ -73,6 +104,18 @@ class NoteLines {
   /// Whether [line] is drawn instead of written, so that no text can be on it.
   bool _isDrawn(int line) => _isPicture(line) || parsed[line].kind == LineKind.rule;
 
+  bool _isTable(int line) => parsed[line].isTable;
+
+  /// The cell that [offset] belongs to, or null outside of tables.
+  Cell? cellAt(int offset) {
+    final line = lineAt(offset);
+    final cells = parsed[line].cells;
+    if (cells.isEmpty) return null;
+    final at = offset - starts[line];
+    // On the `|` itself the cell before it counts.
+    return cells.firstWhere((cell) => at <= cell.to, orElse: () => cells.last);
+  }
+
   // ------------------------------------------------------------------ cursor
 
   /// The hidden characters around [offset], or an empty range.
@@ -91,15 +134,28 @@ class NoteLines {
       }
       to = run.end;
     }
-    if (from < 0 || at > to) return TextRange.collapsed(offset);
+    if (cellAt(offset) case final cell?) {
+      // What is between two cells belongs to neither.
+      from = max(from, cell.start);
+      to = min(to, cell.end);
+    }
+    if (from < 0 || at > to || at < from) return TextRange.collapsed(offset);
     return TextRange(start: starts[line] + from, end: starts[line] + to);
   }
 
-  int settle(int offset) {
-    final hidden = hiddenAt(offset);
-    if (hidden.isCollapsed) return offset;
+  /// [typed] keeps the cursor behind a space that was just typed at the end of a cell.
+  int settle(int offset, {bool typed = false}) {
     final line = lineAt(offset);
     final start = starts[line];
+    if (_isTable(line)) {
+      // Nothing can be written on the `|---|`.
+      if (parsed[line].kind == LineKind.tableRule) return settle(start - 1);
+      final cell = cellAt(offset)!;
+      if (typed && offset - start == cell.open) return offset;
+      offset = offset.clamp(start + cell.start, start + cell.end);
+    }
+    final hidden = hiddenAt(offset);
+    if (hidden.isCollapsed) return offset;
     if (_isPicture(line)) return (offset - start) * 2 < endOf(line) - start ? start : endOf(line);
     final first = max(hidden.start, min(bodyOf(line), hidden.end));
     var best = first;
@@ -131,6 +187,7 @@ class NoteLines {
     if (_isPicture(line) && from == (step > 0 ? starts[line] : endOf(line))) {
       return step > 0 ? endOf(line) : starts[line];
     }
+    to = _past(to, step);
     var at = settle(to);
     while (step > 0 ? at <= from : at >= from) {
       final hidden = hiddenAt(at);
@@ -142,20 +199,43 @@ class NoteLines {
         if (hidden.start <= 0) return at;
         next = _before(hidden.start);
       }
-      at = settle(next);
+      final now = settle(next);
+      if (now == at) return at;
+      at = now;
       if (step > 0 ? next <= from : next >= from) return at;
     }
     return at;
   }
 
+  /// [offset], or the nearest place in direction [step] that is not on a `|---|`.
+  int _past(int offset, int step) {
+    final line = lineAt(offset);
+    if (parsed[line].kind != LineKind.tableRule) return offset;
+    return step > 0 ? min(endOf(line) + 1, text.length) : starts[line] - 1;
+  }
+
   int _after(int offset) {
-    final end = endOf(lineAt(offset));
+    final line = lineAt(offset);
+    if (cellAt(offset) case final cell? when offset >= starts[line] + cell.end) {
+      final cells = parsed[line].cells;
+      final next = cells.indexOf(cell) + 1;
+      if (next < cells.length) return starts[line] + cells[next].start;
+      return _past(min(endOf(line) + 1, text.length), 1);
+    }
+    final end = endOf(line);
     if (offset >= end) return min(offset + 1, text.length);
     return offset + text.substring(offset, end).characters.first.length;
   }
 
   int _before(int offset) {
-    final start = starts[lineAt(offset)];
+    final line = lineAt(offset);
+    final start = starts[line];
+    if (cellAt(offset) case final cell? when offset <= start + cell.start) {
+      final cells = parsed[line].cells;
+      final next = cells.indexOf(cell) - 1;
+      if (next >= 0) return start + cells[next].end;
+      return _past(max(start - 1, 0), -1);
+    }
     if (offset <= start) return max(offset - 1, 0);
     return offset - text.substring(start, offset).characters.last.length;
   }
@@ -181,7 +261,10 @@ class NoteLines {
       final last = lineAt(end);
       if (_isPicture(last)) end = _wholePicture(end, endOf(last));
     }
-    if (added.isEmpty) return _delete(start, end, before.extentOffset >= end);
+    final backwards = before.extentOffset >= end;
+    final inTable = _editTable(start, end, added, backwards, after);
+    if (inTable != null) return inTable;
+    if (added.isEmpty) return _delete(start, end, backwards);
     if (start == end) return added == '\n' ? _enter(start, after) : _insert(start, added, after);
     // Autocorrection inside a word: nothing hidden is involved.
     if (!_touchesHidden(start, end) && !_reveals(start, end, added, after.text)) return after;
@@ -310,7 +393,7 @@ class NoteLines {
     }
     final from = starts[first];
     final newline = after.indexOf('\n', from);
-    final now = parseLine(after.substring(from, newline < 0 ? after.length : newline));
+    final now = _parse(after.substring(from, newline < 0 ? after.length : newline));
     var shown = 0;
     for (final run in now.runs) {
       if (!run.has(Mark.marker)) shown += run.end - run.start;
@@ -501,6 +584,13 @@ class NoteLines {
     final line = lineAt(at);
     final p = parsed[line];
     final start = starts[line], body = bodyOf(line), end = endOf(line);
+    if (line == draft) {
+      // That was the `|---|` of a new table, which starts with an empty row.
+      return TextEditingValue(
+        text: text.replaceRange(end, end, '\n${TableEdits._emptyRow(p.aligns!.length)}'),
+        selection: TextSelection.collapsed(offset: end + 3),
+      );
+    }
     if (_opens(line)) {
       // Without an end, the rest of the note would turn into code.
       if (parsed.last.fenceAfter == null) return after;
@@ -582,8 +672,10 @@ class NoteLines {
     while (last + 1 < parsed.length && parsed[last].fenceAfter != null) {
       last++;
     }
+    final inTable = _isTable(last);
+    if (inTable) last = _tableAround(last).$2;
     final p = parsed[last];
-    if (at != starts[last] || p.kind == LineKind.code || p.kind == LineKind.fence) {
+    if (at != starts[last] || inTable || p.kind == LineKind.code || p.kind == LineKind.fence) {
       at = endOf(last);
     }
     final before = at == 0 || text[at - 1] == '\n' ? '' : '\n';
@@ -616,6 +708,7 @@ class NoteLines {
     final chosen = [
       for (var i = first; i <= last; i++)
         if (!_takesNoMarks(i) &&
+            !_isTable(i) &&
             (first == last || text.substring(starts[i], endOf(i)).trim().isNotEmpty))
           i,
     ];
@@ -708,7 +801,7 @@ class NoteLines {
   bool canWriteAt(TextSelection selection) {
     if (!selection.isValid || !selection.isCollapsed) return false;
     final at = selection.start, line = lineAt(at);
-    return !_takesNoMarks(line) && at >= bodyOf(line);
+    return !_takesNoMarks(line) && !_isRule(line) && at >= bodyOf(line);
   }
 
   /// Whether [offset] is just inside the end of text with exactly these marks.
@@ -727,6 +820,7 @@ class NoteLines {
   TextEditingValue? write(int flags, int at, TextEditingValue after) {
     final caret = after.selection.baseOffset;
     if (caret < 0 || !after.selection.isCollapsed) return null;
+    if (cellAt(at) case final cell?) return _writeCell(flags, at, cell, after);
     final rest = after.text.substring(caret);
     if (text.length - rest.length != at || !text.startsWith(rest, at)) return null;
     var start = 0;
@@ -769,7 +863,7 @@ class NoteLines {
     final before = text.substring(starts[line], from) + lead;
     final now = '$before$marks$body$marks$tail${text.substring(to, endOf(line))}';
     if (body.isNotEmpty) {
-      final parsedNow = parseLine(now);
+      final parsedNow = _parse(now);
       final fits = parsedNow.pairs.any((p) =>
           p.flags == flags &&
           p.start == before.length &&
@@ -806,7 +900,17 @@ class NoteLines {
     final line = lineAt(selection.start);
     if (line != lineAt(selection.end)) return null;
     final p = parsed[line];
-    if (_takesNoMarks(line)) return null;
+    if (_takesNoMarks(line) || _isRule(line)) return null;
+    if (cellAt(selection.start) case final cell?) {
+      if (cell != cellAt(selection.end)) return null;
+      final base = starts[line] + cell.start;
+      final result = NoteLines._cell(text.substring(base, starts[line] + cell.open)).toggleMark(
+          mark,
+          TextSelection(
+              baseOffset: selection.baseOffset - base,
+              extentOffset: selection.extentOffset - base));
+      return result == null ? null : _putCell(line, p.cells.indexOf(cell), result);
+    }
     final offset = starts[line];
     var a = max(selection.start, bodyOf(line)), b = max(selection.end, bodyOf(line));
     final pairs = [for (final pair in p.pairs) pair.shifted(offset)];

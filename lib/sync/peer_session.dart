@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import '../vault/picture_name.dart';
 import '../vault/pictures.dart';
 import '../vault/vault.dart';
+import 'letter_exchange.dart';
+import 'letters.dart';
 import 'replica.dart';
 import 'sync_book.dart';
 import 'version.dart';
@@ -33,7 +35,39 @@ class PeerSession {
     this.onPicture,
     this.onUnclaimed,
     this.onProgress,
-  });
+    LetterStore? letters,
+    void Function(String box)? onLetters,
+  }) {
+    if (letters == null) return;
+    this.letters = LetterExchange(
+      letters,
+      say: _say,
+      pump: _pump,
+      onLetters: (box) {
+        _takeMoved();
+        onLetters?.call(box);
+      },
+    );
+  }
+
+  /// The letters of private folders. Null in tests that have none.
+  LetterExchange? letters;
+
+  /// Notes that went into a private folder on the other device, and whose letters are
+  /// not here yet. Until then this device has the only copy that it can be sure of.
+  final _moved = <String, NoteVersion>{};
+
+  void _takeMoved() {
+    for (final version in [..._moved.values]) {
+      if (letters!.store.hasMoved(version.letter!)) {
+        _moved.remove(version.id);
+        _take(version, null);
+      }
+    }
+  }
+
+  /// Nothing waits to be sent or to arrive, whether the screen says so or not.
+  bool get isIdle => left == 0 && (letters?.isDone ?? true);
 
   final Replica replica;
   final Device device;
@@ -89,6 +123,8 @@ class PeerSession {
       'parts': replica.digest(),
       'dates': replica.book.isDated(device.id),
       'pictures': true,
+      // Always, so that it says nothing about this device.
+      if (letters != null) 'letters': true,
     });
     _notThere.clear();
     if (_knowsPictures) askForPictures(replica.vault.missingPictures());
@@ -112,6 +148,8 @@ class PeerSession {
     _outgoing.clear();
     _wanted.clear();
     _picturesOut.clear();
+    _moved.clear();
+    letters?.close();
     _part = null;
     final asked = _picturesIn.isNotEmpty;
     _picturesIn.keys.forEach(replica.fetching.remove);
@@ -134,9 +172,10 @@ class PeerSession {
     _sending = true;
     // Whoever changes several notes at once is done before the first is sent.
     await null;
-    while ((_outgoing.isNotEmpty || _picturesOut.isNotEmpty) && !_closed) {
+    bool hasLetters() => letters?.hasMore ?? false;
+    while ((_outgoing.isNotEmpty || hasLetters() || _picturesOut.isNotEmpty) && !_closed) {
       if (_outgoing.isEmpty) {
-        _sendPart();
+        hasLetters() ? letters!.sendNext() : _sendPart();
       } else {
         final id = _outgoing.first;
         _outgoing.remove(id);
@@ -259,6 +298,8 @@ class PeerSession {
 
   void receive(Message message) {
     final (:values, :bytes) = message;
+    // The screen is not told.
+    if ('${values['t']}'.startsWith('letter')) return letters?.receive(values, bytes);
     switch (values['t']) {
       case 'digest':
         // Versions before 0.6.0 do not mention dates and could not use them.
@@ -269,6 +310,7 @@ class PeerSession {
         _compare((values['parts']! as List).cast<String>());
         _notThere.clear();
         askForPictures(replica.vault.missingPictures());
+        letters?.met(knows: values['letters'] == true);
       case 'dates':
         final changed = replica
             .takeDates([for (final v in values['notes']! as List) (v as List).cast<Object?>()]);
@@ -367,6 +409,13 @@ class PeerSession {
 
   void _take(NoteVersion version, Uint8List? bytes) {
     _wanted.remove(version.id);
+    if (version.letter case final letter?) {
+      final local = replica.book.note(version.id);
+      if (local != null && !local.deleted && !(letters?.store.hasMoved(letter) ?? false)) {
+        _moved[version.id] = version;
+        return;
+      }
+    }
     if (!_due.remove(version.id) && joins && (waits?.call() ?? false)) {
       final local = replica.book.note(version.id);
       if (local != null &&

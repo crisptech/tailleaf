@@ -1,6 +1,8 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../editor/markdown_parser.dart';
+
 /// Joins two texts that were changed apart from each other. [base] is the text
 /// both came from, or null if it is not known.
 ///
@@ -14,10 +16,54 @@ String mergeTexts(String? base, String mine, String theirs, {required String sou
   // Without a base, whatever both have counts as old and all the rest as new.
   final o = base?.split('\n') ?? [for (final (i, _) in commonItems(a, b)) a[i]];
   final out = <String>[];
-  for (final part in _threeWay(o, a, b)) {
-    out.addAll(_resolve(part, source));
+  // A quote in the middle of a table would end it there, so it waits for the end.
+  final after = <String>[];
+  void add(List<String> lines) {
+    for (final line in lines) {
+      if (after.isNotEmpty && !line.contains('|')) {
+        out.addAll(after);
+        after.clear();
+      }
+      out.add(line);
+    }
   }
+
+  for (final part in _threeWay(o, a, b)) {
+    final (:lines, :quote) = _resolve(part, source);
+    add(lines);
+    after.addAll(quote);
+    if (after.isNotEmpty && !out.last.contains('|')) {
+      out.addAll(after);
+      after.clear();
+    }
+  }
+  out.addAll(after);
+  _mendTables(out, mine, theirs);
   return out.join('\n');
+}
+
+/// Two devices may each have added a column. Their cells are joined, but the
+/// `|---|` looks the same on both and so has only one of them.
+void _mendTables(List<String> out, String mine, String theirs) {
+  if (!out.any((line) => line.contains('|'))) return;
+  final rules = <String>{};
+  for (final text in [mine, theirs]) {
+    String? fence;
+    var columns = 0;
+    for (final line in text.split('\n')) {
+      final parsed = parseLine(line, fence);
+      fence = parsed.fenceAfter;
+      if (parsed.aligns?.length == columns && columns > 0) rules.add(line);
+      columns = parsed.hasBar ? tableCells(line).length : 0;
+    }
+  }
+  for (var i = 1; i < out.length; i++) {
+    if (!rules.contains(out[i]) || !out[i - 1].contains('|')) continue;
+    final missing = tableCells(out[i - 1]).length - tableCells(out[i]).length;
+    if (missing <= 0) continue;
+    final rule = out[i].trimRight();
+    out[i] = '$rule${rule.endsWith('|') ? '' : '|'}${'---|' * missing}';
+  }
 }
 
 typedef _Part = ({List<String> base, List<String> mine, List<String> theirs});
@@ -77,22 +123,25 @@ List<String>? _oneSided(_Part part) {
   return null;
 }
 
-List<String> _resolve(_Part part, String source) {
+/// What becomes of [part], and the other version if it has to be kept beside it.
+({List<String> lines, List<String> quote}) _resolve(_Part part, String source) {
   final simple = _oneSided(part);
-  if (simple != null) return simple;
+  if (simple != null) return (lines: simple, quote: const []);
   final (:base, :mine, :theirs) = part;
   // One side removed what the other worked on: the work stays.
-  if (mine.isEmpty) return theirs;
-  if (theirs.isEmpty) return mine;
+  if (mine.isEmpty) return (lines: theirs, quote: const []);
+  if (theirs.isEmpty) return (lines: mine, quote: const []);
   // Both added lines in the same place, for example at the end of a list.
-  if (base.isEmpty) return _both(mine, theirs);
+  if (base.isEmpty) return (lines: _both(mine, theirs), quote: const []);
   final words = _mergeWords(base.join('\n'), mine.join('\n'), theirs.join('\n'));
-  if (words != null) return words.split('\n');
-  return [
-    ...mine,
-    '> *Also changed $source:*',
-    for (final line in theirs) line.isEmpty ? '>' : '> $line',
-  ];
+  if (words != null) return (lines: words.split('\n'), quote: const []);
+  return (
+    lines: mine,
+    quote: [
+      '> *Also changed $source:*',
+      for (final line in theirs) line.isEmpty ? '>' : '> $line',
+    ],
+  );
 }
 
 /// Everything from both, with what they share only once.

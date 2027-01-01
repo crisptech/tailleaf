@@ -29,7 +29,10 @@ import javax.crypto.spec.GCMParameterSpec
  */
 object Fingerprint {
     private const val STORE = "AndroidKeyStore"
-    private const val NAME = "tailleaf-notes"
+
+    /** Different notes have different keys. */
+    private fun alias(name: String) = "tailleaf-$name"
+
     private const val NONCE = 12
 
     /** Why there is no answer. Dart knows these words. */
@@ -61,13 +64,13 @@ object Fingerprint {
     }
 
     /** Asks for a finger and gives [secret] back encrypted, with a new key. */
-    fun keep(activity: Activity, secret: ByteArray, answer: Answer) =
-        ask(activity, "Unlock with fingerprint", "Cancel", answer, { it.iv + it.doFinal(secret) }) {
-            forget()
+    fun keep(activity: Activity, name: String, secret: ByteArray, answer: Answer) =
+        ask(activity, name, "Unlock with fingerprint", "Cancel", answer, { it.iv + it.doFinal(secret) }) {
+            forget(name)
             val make = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE)
             val use = KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             make.init(
-                KeyGenParameterSpec.Builder(NAME, use)
+                KeyGenParameterSpec.Builder(alias(name), use)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256)
@@ -84,16 +87,16 @@ object Fingerprint {
         }
 
     /** Asks for a finger and gives back what [keep] was given. */
-    fun open(activity: Activity, kept: ByteArray, answer: Answer) =
-        ask(activity, "Unlock your notes", "Use passphrase", answer, { it.doFinal(kept, NONCE, kept.size - NONCE) }) {
-            val key = store().getKey(NAME, null) as SecretKey?
+    fun open(activity: Activity, name: String, kept: ByteArray, answer: Answer) =
+        ask(activity, name, "Unlock your notes", "Use passphrase", answer, { it.doFinal(kept, NONCE, kept.size - NONCE) }) {
+            val key = store().getKey(alias(name), null) as SecretKey?
                 ?: throw KeyPermanentlyInvalidatedException()
             cipher().apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, kept, 0, NONCE)) }
         }
 
-    fun forget() {
+    fun forget(name: String) {
         try {
-            store().deleteEntry(NAME)
+            store().deleteEntry(alias(name))
         } catch (_: GeneralSecurityException) {
             // Without what was kept it opens nothing.
         }
@@ -110,7 +113,7 @@ object Fingerprint {
     private fun cipher() = Cipher.getInstance("AES/GCM/NoPadding")
 
     private fun ask(
-        activity: Activity, title: String, button: String, answer: Answer,
+        activity: Activity, name: String, title: String, button: String, answer: Answer,
         work: (Cipher) -> ByteArray,
         prepare: () -> Cipher,
     ) {
@@ -118,7 +121,7 @@ object Fingerprint {
         val cipher = try {
             prepare()
         } catch (_: KeyPermanentlyInvalidatedException) {
-            forget()
+            forget(name)
             return answer.give(null, GONE)
         } catch (_: GeneralSecurityException) {
             return answer.give(null, FAILED)

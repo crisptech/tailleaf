@@ -27,7 +27,11 @@ class SettingsDialog extends StatelessWidget {
     this.fingerprint,
     this.onLock,
     this.onEncryption,
+    this.onPrivate,
   });
+
+  /// Makes a private folder. The same is shown whether there are any or not.
+  final VoidCallback? onPrivate;
 
   final Settings settings;
   final SyncControl? sync;
@@ -188,6 +192,21 @@ class SettingsDialog extends StatelessWidget {
                   fingerprint: fingerprint,
                   onLock: onLock,
                   onStep: onEncryption!,
+                ),
+              ],
+              if (onPrivate != null) ...[
+                const SizedBox(height: 24),
+                const Text('Private folder', style: Type.strong),
+                const SizedBox(height: 4),
+                Text(
+                  'For notes that nobody who uses this device should find. A secret word in the '
+                  'search box opens it, and no screen shows whether there is one.',
+                  style: Type.small.copyWith(color: p.quiet),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  onPressed: onPrivate,
+                  child: const Text('Make a private folder'),
                 ),
               ],
               if (Platform.isWindows) ...[

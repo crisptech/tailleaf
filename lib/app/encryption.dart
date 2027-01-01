@@ -97,7 +97,18 @@ class LockScreen extends StatefulWidget {
     this.asksFirst = false,
     this.hint,
     this.onChooseFolder,
+    this.title = 'Your notes are locked',
+    this.label = 'Passphrase',
+    this.onBack,
   });
+
+  final String title;
+
+  /// Of the field.
+  final String label;
+
+  /// Leaves the lock without opening it, where there is something else to see.
+  final VoidCallback? onBack;
 
   /// Returns why it did not work.
   final Future<String?> Function(String secret) onUnlock;
@@ -230,7 +241,7 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('Your notes are locked', style: Type.heading.copyWith(color: p.ink)),
+                  Text(widget.title, style: Type.heading.copyWith(color: p.ink)),
                   if (widget.hint case final hint?) ...[
                     const SizedBox(height: 8),
                     Text(hint, style: Type.body.copyWith(color: p.quiet)),
@@ -238,7 +249,7 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
                   const SizedBox(height: 16),
                   SecretField(
                     controller: _secret,
-                    label: 'Passphrase',
+                    label: widget.label,
                     focus: _focus,
                     autofocus: !_asks,
                     onSubmitted: _unlock,
@@ -273,6 +284,13 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
                       ),
                     ),
                   ],
+                  if (widget.onBack case final back?) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(onPressed: back, child: const Text('Back')),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -304,8 +322,6 @@ class _EncryptionDialogState extends State<EncryptionDialog> {
   final _first = TextEditingController();
   final _second = TextEditingController();
   bool _busy = false;
-  bool _kept = false;
-  bool _copied = false;
   String? _error;
   String? _recovery;
   (int, int)? _progress;
@@ -352,17 +368,6 @@ class _EncryptionDialogState extends State<EncryptionDialog> {
     }
   }
 
-  void _copy() {
-    final key = _recovery!;
-    Clipboard.setData(ClipboardData(text: key));
-    setState(() => _copied = true);
-    // Other programs can read the clipboard. What the owner copied since stays.
-    Timer(const Duration(minutes: 1), () async {
-      final now = await Clipboard.getData(Clipboard.kTextPlain);
-      if (now?.text == key) await Clipboard.setData(const ClipboardData(text: ''));
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
@@ -377,7 +382,17 @@ class _EncryptionDialogState extends State<EncryptionDialog> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: _recovery == null ? _question(p) : _result(p, _recovery!),
+              children: switch (_recovery) {
+                null => _question(p),
+                final recovery => [
+                    RecoveryKey(
+                      recovery: recovery,
+                      text: 'It opens the notes on this device if you forget the passphrase. Keep '
+                          'it somewhere else, for example in a password manager. It is shown only '
+                          'now.',
+                    ),
+                  ],
+              },
             ),
           ),
         ),
@@ -461,18 +476,52 @@ class _EncryptionDialogState extends State<EncryptionDialog> {
       ),
     ];
   }
+}
 
-  List<Widget> _result(Palette p, String recovery) => [
+/// Shows a new recovery key, the only time that it can be seen.
+class RecoveryKey extends StatefulWidget {
+  const RecoveryKey({super.key, required this.recovery, required this.text, this.after});
+
+  final String recovery;
+
+  /// What it is for.
+  final String text;
+
+  /// What to do next.
+  final String? after;
+
+  @override
+  State<RecoveryKey> createState() => _RecoveryKeyState();
+}
+
+class _RecoveryKeyState extends State<RecoveryKey> {
+  bool _kept = false;
+  bool _copied = false;
+
+  void _copy() {
+    final key = widget.recovery;
+    Clipboard.setData(ClipboardData(text: key));
+    setState(() => _copied = true);
+    // Other programs can read the clipboard. What the owner copied since stays.
+    Timer(const Duration(minutes: 1), () async {
+      final now = await Clipboard.getData(Clipboard.kTextPlain);
+      if (now?.text == key) await Clipboard.setData(const ClipboardData(text: ''));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         Text('Save your recovery key', style: Type.heading.copyWith(color: p.ink)),
         const SizedBox(height: 8),
-        Text(
-          'It opens the notes on this device if you forget the passphrase. Keep it somewhere else, '
-          'for example in a password manager. It is shown only now.',
-          style: Type.body.copyWith(color: p.quiet),
-        ),
+        Text(widget.text, style: Type.body.copyWith(color: p.quiet)),
         const SizedBox(height: 16),
         SelectableText(
-          recovery,
+          widget.recovery,
           style: TextStyle(
             fontSize: 18,
             height: 1.6,
@@ -490,6 +539,10 @@ class _EncryptionDialogState extends State<EncryptionDialog> {
             child: Text(_copied ? 'Copied for one minute' : 'Copy'),
           ),
         ),
+        if (widget.after case final after?) ...[
+          const SizedBox(height: 16),
+          Text(after, style: Type.body.copyWith(color: p.ink)),
+        ],
         const SizedBox(height: 12),
         CheckboxListTile(
           value: _kept,
@@ -506,5 +559,7 @@ class _EncryptionDialogState extends State<EncryptionDialog> {
             child: const Text('Done'),
           ),
         ),
-      ];
+      ],
+    );
+  }
 }

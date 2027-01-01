@@ -192,6 +192,44 @@ Typing in a 100 KB note, 95th percentile of a frame in ms, over three places in 
 - Not measured: a real phone and a real network, and Ctrl+V with a real clipboard.
 - Again: `bench/picture_speed.dart`, and `bench/editor_frames.dart` with `TAILLEAF_BENCH_PICTURES=20`.
 
+## Tables, 2027-01-01
+
+Windows, a made-up 100 KB note full of tables, the first one 200 rows by 5 columns. 0.8.0 showed them as plain text.
+Medians of 5 rounds in turns, in ms. Typing is the 95th percentile of a frame.
+
+| | Opening | Typing, start | Middle | End | Scrolling | Memory |
+|---|---|---|---|---|---|---|
+| 0.8.0, tables as text | 118 | 3.9 | 4.2 | 4.0 | 0.9 | 146 MB |
+| 0.9.0, tables drawn | **45** | 5.6 | 4.2 | 4.4 | 1.6 | **132 MB** |
+| 0.8.0, normal text | 139 | 5.7 | 5.2 | 5.8 | 1.5 | 160 MB |
+| 0.9.0, normal text | 135 | 5.7 | 5.8 | 5.6 | 1.3 | 162 MB |
+
+- The aim was 5 ms at all three places. At the start, inside the largest table, it was missed: each key there looks at all
+  1,000 cells. Typing in a table still takes no longer than in normal text.
+- After these runs, rows that stay where they are were left out of that work. In 3 more rounds in turns this saved 0.2 ms
+  per key at each place.
+- Other programs were running, so all numbers are higher than in the sections below.
+- 20,000 random edits lost no letter and broke no table, and after 1,500 edits every cursor position is where a newly
+  opened note has it.
+- Start with 1,000 notes, 20 pairs in turns with 0.8.0: 3 ms later in the median of the pairs, the same processor time and
+  memory (53 MB), 31.7 MB on the disk against 31.4 MB.
+- Again: `bench/editor_frames.dart` with `TAILLEAF_BENCH_TABLES=yes`.
+
+## Private folder, 2027-01-01
+
+- Sync of the sealed notes: 1,002 random runs with two and three devices, 25,208 edits, devices locked and unlocked at random,
+  6,463 cut connections. 0 words lost, and all devices ended up the same.
+- Stopped at each step of moving a note in, and while making the folder and changing its passphrase: 0 notes lost.
+- After a note was moved in, all files of the app were searched for its title, its text, the secret word and the PIN: 0 hits on
+  Windows and in the Android emulator.
+- The pictures of the app's screens are the same with no private folder and with two. Enter in the search takes 495 ms
+  without one, 497 ms with three and another word, and 481 ms with the right word (medians, half of them between 230 and
+  600 ms). It always does the same slow work, in the background.
+- Android emulator, app closed and folder locked: 20 of 20 private notes arrived. This was a slow test build: 0.3 s if the
+  app was still in memory, 4.8 s if Android had ended it.
+- With 0.8.0 on the other side, normal notes sync as before in both directions, 0 words lost.
+- Not measured: a real phone, its keyboard and its fingerprint reader.
+
 ## Editor frame time, 2026-12-26
 
 Time to build and draw the frame that shows one change, in milliseconds. Windows 11, Intel

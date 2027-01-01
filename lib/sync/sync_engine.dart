@@ -9,6 +9,7 @@ import '../update/updater.dart';
 import '../vault/key_file.dart';
 import '../vault/picture_name.dart';
 import '../vault/vault.dart';
+import 'letters.dart';
 import 'pairing_code.dart';
 import 'peer_session.dart';
 import 'replica.dart';
@@ -27,6 +28,7 @@ class SyncSetup {
     this.shownAddress,
     this.ports = usualPorts,
     this.update,
+    this.boxes,
     this.asleep = false,
   });
 
@@ -53,6 +55,10 @@ class SyncSetup {
   /// How to find new versions of the app. Null if it cannot replace itself.
   final UpdateSetup? update;
 
+  /// Where the private folders are, if there are any. Their letters are carried without
+  /// being opened.
+  final String? boxes;
+
   /// Nobody looks at the app, so sync begins with [SyncEngine.wake] or
   /// [SyncEngine.syncOnce].
   final bool asleep;
@@ -65,7 +71,8 @@ class SyncSetup {
 /// As long as no device is paired and nobody is about to pair one, it does not
 /// listen at all.
 class SyncEngine {
-  SyncEngine(this.vault, this.setup, {required this.onNotes, required this.onState}) {
+  SyncEngine(this.vault, this.setup,
+      {required this.onNotes, required this.onState, this.onLetters}) {
     book = SyncBook.open(
       File(vault.isSealed ? VaultPlace.sealed(setup.bookFile) : setup.bookFile),
       key: vault.keys?.book,
@@ -88,6 +95,26 @@ class SyncEngine {
   /// Sync changed notes on this device.
   final void Function() onNotes;
   final void Function(SyncState state) onState;
+
+  /// Letters came in for this box.
+  final void Function(String box)? onLetters;
+
+  late final letters = setup.boxes == null ? null : LetterStore(Directory(setup.boxes!));
+
+  /// Letters of a box were written here, or came from another device than [from].
+  void lettersChanged([String? from]) {
+    for (final link in _links.values) {
+      if (link.device.id != from) link.session.letters?.changed();
+    }
+  }
+
+  void _gotLetters(String box, String from) {
+    _newLetters.add(from);
+    onLetters?.call(box);
+  }
+
+  /// Devices that sent letters which the others are told about together.
+  final _newLetters = <String>{};
 
   late final SyncBook book;
   late final Replica replica;
@@ -269,6 +296,11 @@ class SyncEngine {
       for (final link in [..._links.values]) {
         link.tick(now);
       }
+      if (_newLetters.isNotEmpty) {
+        lettersChanged(_newLetters.length == 1 ? _newLetters.single : null);
+        _newLetters.clear();
+      }
+      replica.scrub();
       for (final device in _devices) {
         // A phone calls as soon as the app is open there. Calling it all the
         // time would only empty its battery.
@@ -336,6 +368,7 @@ class SyncEngine {
     _once = null;
     _awake = false;
     _dropAll();
+    replica.scrub();
   }
 
   bool _isDone(Duration since) {
@@ -368,7 +401,11 @@ class SyncEngine {
     _sleeping?.cancel();
     _dropAll();
     await _server?.close();
-    book.close();
+    try {
+      replica.scrub();
+    } finally {
+      book.close();
+    }
   }
 
   // ------------------------------------------------------------- connections
@@ -699,6 +736,8 @@ class _Link {
     onPicture: (name) => engine._gotPicture(name, device.id),
     onUnclaimed: engine._askForPictures,
     onProgress: _progress,
+    letters: engine.letters,
+    onLetters: (box) => engine._gotLetters(box, device.id),
   );
 
   final age = Stopwatch()..start();
@@ -737,7 +776,7 @@ class _Link {
   bool get isDone {
     // The next connection tries again.
     if (session.problem != null) return true;
-    if (!session.compared || session.left > 0 || session.isWaiting) return false;
+    if (!session.compared || !session.isIdle || session.isWaiting) return false;
     if (_lastPing == null) {
       _send((values: {'t': 'ping'}, bytes: null));
       _lastPing = _pings;

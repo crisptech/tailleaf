@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -121,7 +123,9 @@ class MarkdownStyles extends ThemeExtension<MarkdownStyles> {
         );
 }
 
-typedef _Key = (String line, String? fence);
+/// A line, and what the lines around it make of it: the fence of the code it is in, or
+/// its place in a table.
+typedef _Key = (String line, String? around);
 
 /// Shows Markdown styled while it is typed.
 ///
@@ -160,8 +164,13 @@ class MarkdownController extends TextEditingController {
 
   NoteLines _linesOf(String text) {
     final known = _lines;
-    if (known != null && (identical(known.text, text) || known.text == text)) return known;
+    if (known != null &&
+        known.draft == _draft &&
+        (identical(known.text, text) || known.text == text)) {
+      return known;
+    }
     final starts = <int>[];
+    final written = <String>[];
     final parsed = <ParsedLine>[];
     final next = <_Key, ParsedLine>{};
     String? fence;
@@ -171,16 +180,26 @@ class MarkdownController extends TextEditingController {
       final key = (text.substring(start, newline < 0 ? text.length : newline), fence);
       final line = next[key] ??= _parsed[key] ?? parseLine(key.$1, fence);
       starts.add(start);
+      written.add(key.$1);
       parsed.add(line);
       fence = line.fenceAfter;
       if (newline < 0) break;
       start = newline + 1;
     }
+    final lines = NoteLines(text, starts, parsed, draft: _draft);
+    findTables(parsed, (i, kind, aligns, context) {
+      final key = (written[i], context);
+      return next[key] ??= _parsed[key] ?? parseTableLine(key.$1, kind, aligns, context);
+    }, draft: _draft);
     _parsed = next;
-    return _lines = NoteLines(text, starts, parsed);
+    return _lines = lines;
   }
 
   // ----------------------------------------------------------------- editing
+
+  /// The line with the cursor while it is written and looks like the `|---|` of a
+  /// table. It makes one only when the cursor leaves it.
+  int? _draft;
 
   /// Marks switched on for the text that is typed next.
   int _writing = 0;
@@ -202,7 +221,13 @@ class MarkdownController extends TextEditingController {
   /// Moves the cursor out of hidden syntax.
   TextEditingValue _settled(TextEditingValue next) {
     final selection = next.selection;
-    if (_showMarks || !selection.isValid || selection.end > next.text.length) return next;
+    if (!selection.isValid || selection.end > next.text.length) return next;
+    final edit = _lastEdit;
+    final changed = next.text != text &&
+        next.text == edit?.text &&
+        next.selection == edit?.selection;
+    _draft = _draftIn(next, changed);
+    if (_showMarks) return next;
     final lines = _linesOf(next.text);
     if (_writing != 0 &&
         selection.isCollapsed &&
@@ -213,7 +238,8 @@ class MarkdownController extends TextEditingController {
     final moving = step != 0 && old.isValid && next.text == text;
     final extent = moving && old.extentOffset != selection.extentOffset
         ? lines.settleStep(old.extentOffset, selection.extentOffset, step)
-        : lines.settle(selection.extentOffset);
+        : lines.settle(selection.extentOffset,
+            typed: selection.isCollapsed && (changed || selection == old));
     final base = selection.isCollapsed ? extent : lines.settle(selection.baseOffset);
     if (extent == selection.extentOffset && base == selection.baseOffset) return next;
     return next.copyWith(
@@ -221,8 +247,34 @@ class MarkdownController extends TextEditingController {
     );
   }
 
+  /// The line that the cursor is on, if it was just made to look like `|---|`.
+  int? _draftIn(TextEditingValue next, bool changed) {
+    final at = next.selection;
+    if (!at.isCollapsed) return null;
+    var start = at.extentOffset;
+    while (start > 0 && next.text.codeUnitAt(start - 1) != 0x0A) {
+      start--;
+    }
+    var end = at.extentOffset;
+    while (end < next.text.length && next.text.codeUnitAt(end) != 0x0A) {
+      end++;
+    }
+    final line = next.text.substring(start, end);
+    if (!line.contains('-') || !line.contains('|')) return null;
+    if (_draft == null && !changed) return null;
+    if (parseLine(line).aligns == null) return null;
+    final number = '\n'.allMatches(next.text.substring(0, start)).length;
+    return changed || number == _draft ? number : null;
+  }
+
+  /// What [edited] made of the last change.
+  TextEditingValue? _lastEdit;
+
   /// For the editor, which passes every change made by a person through here.
-  TextEditingValue edited(TextEditingValue before, TextEditingValue after) {
+  TextEditingValue edited(TextEditingValue before, TextEditingValue after) =>
+      _lastEdit = _edited(before, after);
+
+  TextEditingValue _edited(TextEditingValue before, TextEditingValue after) {
     if (_showMarks || restoring || before.text == after.text) return after;
     final lines = _linesOf(before.text);
     if (_writing != 0 && before.selection.isCollapsed) {
@@ -300,6 +352,38 @@ class MarkdownController extends TextEditingController {
     onReveal?.call();
   }
 
+  bool get isInTable => lines.isInTable(selection);
+
+  void _command(TextEditingValue? next) {
+    if (next == null) return;
+    value = next;
+    onReveal?.call();
+  }
+
+  /// What can be done here with tables, for a menu.
+  List<({String name, VoidCallback run})> get tableCommands => [
+        if (!isInTable)
+          (name: 'Add table', run: addTable)
+        else ...[
+          (name: 'Add row', run: addRow),
+          (name: 'Add column', run: addColumn),
+          if (lines.removeRow(selection) != null) (name: 'Remove row', run: removeRow),
+          if (lines.removeColumn(selection) != null) (name: 'Remove column', run: removeColumn),
+          (name: 'Remove table', run: removeTable),
+        ],
+      ];
+
+  void addTable() => _command(lines.addTable(
+      selection.isValid ? selection : TextSelection.collapsed(offset: text.length)));
+  void addRow() => _command(lines.addRow(selection));
+  void addColumn() => _command(lines.addColumn(selection));
+  void removeRow() => _command(lines.removeRow(selection));
+  void removeColumn() => _command(lines.removeColumn(selection));
+  void removeTable() => _command(lines.removeTable(selection));
+
+  /// Goes to the next cell of a table, or the one before.
+  void moveCell(int step) => _command(lines.moveCell(selection.extentOffset, step));
+
   /// Set by the editor: brings the cursor into view after a change that nobody typed.
   VoidCallback? onReveal;
 
@@ -338,7 +422,7 @@ class MarkdownController extends TextEditingController {
       final last = i == lines.starts.length - 1;
       final parsed = lines.parsed[i];
       // With its break, so the last line never shares a span with another.
-      final key = (text.substring(start, last ? end : end + 1), fence);
+      final key = (text.substring(start, last ? end : end + 1), parsed.context ?? fence);
       final span = next[key] ??= _spans[key] ?? _build(key.$1, parsed, styles, base);
       final isComposing = composing.isValid &&
           !composing.isCollapsed &&
@@ -387,6 +471,7 @@ class MarkdownController extends TextEditingController {
     // Hidden characters are tiny, and only this way of sharing out the height of
     // a line gives the same baseline for every font size.
     style = style.copyWith(leadingDistribution: TextLeadingDistribution.proportional);
+    if (kind == LineKind.tableHead) style = style.copyWith(fontWeight: FontWeight.w700);
     if (kind == LineKind.fence) {
       // The lines around code are its padding. What is written on the first
       // one, usually a language, stays readable.
@@ -414,6 +499,13 @@ class MarkdownController extends TextEditingController {
         rule: kind == LineKind.rule,
         picture: parsed.picture,
         pictures: pictures,
+        tableRule: kind == LineKind.tableRule,
+        cells: kind == LineKind.tableHead || kind == LineKind.tableRow
+            ? [
+                for (final (i, cell) in parsed.cells.indexed)
+                  _cell(body, parsed, cell, i, styles, style),
+              ]
+            : null,
         code: [
           for (final pair in parsed.pairs)
             if (pair.flags == Mark.code) (pair.start, pair.end),
@@ -426,17 +518,56 @@ class MarkdownController extends TextEditingController {
         line: styles.line,
       ),
       children: [
-        for (final run in parsed.runs)
-          TextSpan(
-            text: body.substring(run.start, run.end),
-            style: run.has(Mark.marker)
-                // The backticks around code become the padding of its box.
-                ? _hidden(style, room: run.has(Mark.code) ? 0.28 / (run.end - run.start) : 0)
-                : kind == LineKind.code
-                    ? style
-                    : styles.run(style, run, boxed: false),
-          ),
+        // A line of a table is drawn cell by cell. Flutter goes through all spans of the
+        // note at every key, so there is only one here.
+        if (parsed.isTable)
+          TextSpan(text: body)
+        else
+          for (final run in parsed.runs)
+            TextSpan(
+              text: body.substring(run.start, run.end),
+              style: run.has(Mark.marker)
+                  // The backticks around code become the padding of its box.
+                  ? _hidden(style, room: run.has(Mark.code) ? 0.28 / (run.end - run.start) : 0)
+                  : kind == LineKind.code
+                      ? style
+                      : styles.run(style, run, boxed: false),
+            ),
         if (hasBreak) const TextSpan(text: '\n'),
+      ],
+    );
+  }
+
+  static CellLook _cell(String body, ParsedLine parsed, Cell cell, int column,
+      MarkdownStyles styles, TextStyle style) {
+    final align = column < parsed.aligns!.length ? parsed.aligns![column] : CellAlign.none;
+    return CellLook(
+      cell.start,
+      cell.open,
+      TextSpan(
+        style: style,
+        children: [
+          for (final run in parsed.runs)
+            if (run.start < cell.end && run.end > cell.start)
+              TextSpan(
+                text: body.substring(
+                    max(run.start, cell.start), min(run.end, cell.end)),
+                style: run.has(Mark.marker)
+                    ? _hidden(style, room: run.has(Mark.code) ? 0.28 / (run.end - run.start) : 0)
+                    : styles.run(style, run, boxed: false),
+              ),
+          if (cell.open > cell.end) TextSpan(text: body.substring(cell.end, cell.open)),
+        ],
+      ),
+      switch (align) {
+        CellAlign.center => TextAlign.center,
+        CellAlign.right => TextAlign.right,
+        _ => TextAlign.left,
+      },
+      [
+        for (final pair in parsed.pairs)
+          if (pair.flags == Mark.code && pair.start >= cell.start && pair.end <= cell.end)
+            (pair.start - cell.start, pair.end - cell.start),
       ],
     );
   }
@@ -480,9 +611,19 @@ class MarkdownController extends TextEditingController {
       }
       offset += text.length;
     }
-    return line is LineSpan
-        ? LineSpan(style: line.style, children: children, look: line.look)
-        : TextSpan(style: line.style, children: children);
+    if (line is! LineSpan) return TextSpan(style: line.style, children: children);
+    final cells = line.look.cells;
+    return LineSpan(
+      style: line.style,
+      children: children,
+      look: cells == null
+          ? line.look
+          : line.look.withCells([
+              for (final cell in cells)
+                CellLook(cell.start, cell.end, _underline(cell.span, from - cell.start, to - cell.start),
+                    cell.align, cell.code),
+            ]),
+    );
   }
 }
 

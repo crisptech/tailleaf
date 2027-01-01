@@ -23,7 +23,17 @@ class HomeScreen extends StatefulWidget {
     this.onLock,
     this.onUpdate,
     this.newNote,
+    this.onSearch,
+    this.onMove,
   });
+
+  /// Gets every search that was finished with Enter.
+  final ValueChanged<String>? onSearch;
+
+  /// Only in a private folder: brings notes in.
+  final VoidCallback? onMove;
+
+  bool get isPrivate => onMove != null;
 
   final NotesModel model;
   final VoidCallback onSettings;
@@ -153,6 +163,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 onSync: widget.onSync,
                 onLock: widget.onLock,
                 onUpdate: widget.onUpdate,
+                onSearch: widget.onSearch,
+                onMove: widget.onMove,
                 narrow: !wide,
               );
               return ListenableBuilder(
@@ -162,13 +174,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   // Back leaves the note, then the search, then the app.
                   final inNote = !wide && session != null;
                   return PopScope(
-                    canPop: !inNote && _model.query.isEmpty,
+                    canPop: !inNote && _model.query.isEmpty && !widget.isPrivate,
                     onPopInvokedWithResult: (popped, _) {
                       if (popped) return;
                       if (inNote) {
                         _model.closeNote();
-                      } else {
+                      } else if (_model.query.isNotEmpty) {
                         _clearSearch();
+                      } else {
+                        widget.onLock!();
                       }
                     },
                     child: !wide
@@ -216,6 +230,7 @@ class _HomeScreenState extends State<HomeScreen> {
         model: _model,
         focus: _editorFocus,
         back: back,
+        isPrivate: widget.isPrivate,
         onOpenLink: _openLink,
       );
 }
@@ -229,7 +244,10 @@ class EditorPane extends StatefulWidget {
     required this.focus,
     required this.back,
     required this.onOpenLink,
+    this.isPrivate = false,
   });
+
+  final bool isPrivate;
 
   final EditSession session;
   final NotesModel model;
@@ -288,7 +306,7 @@ class _EditorPaneState extends State<EditorPane> {
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
-    final EditorPane(:session, :model, :focus, :back, :onOpenLink) = widget;
+    final EditorPane(:session, :model, :focus, :back, :isPrivate, :onOpenLink) = widget;
     final error = model.saveError;
     final path = session.note?.path;
     return SafeArea(
@@ -314,7 +332,7 @@ class _EditorPaneState extends State<EditorPane> {
                           ? 'Not saved. Trying again. $error'
                           : _link != null
                               ? 'Ctrl+click opens $_link'
-                              : path ?? '',
+                              : [if (isPrivate) 'Private', ?path].join('  '),
                       maxLines: error == null ? 1 : 4,
                       overflow: TextOverflow.ellipsis,
                       style: Type.small.copyWith(color: error == null ? p.quiet : p.warning),

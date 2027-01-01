@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:sqlite3/sqlite3.dart';
 
-import '../vault/note_index.dart' show openDatabase;
+import '../vault/note_index.dart' show openDatabase, scrubDatabase;
 import 'version.dart';
 
 /// Another device that this one exchanges notes with.
@@ -188,6 +188,9 @@ class SyncBook {
   List<NoteVersion> all() => [
         for (final row in _db.select('SELECT * FROM notes ORDER BY id')) _version(row),
       ];
+
+  /// Nothing that was removed can be found in the file after this.
+  void scrub() => scrubDatabase(_db);
 
   void forgetNotes() => _db.execute('DELETE FROM notes; DELETE FROM bases;');
 

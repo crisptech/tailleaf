@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.0 (2027-01-01)
+
+- Tables look like tables: borders, a bold first row, aligned columns, and text that wraps in its cell. Type straight
+  into a cell. Tab goes to the next one, Enter to the one below, and both add a row at the end. Right-click, or press
+  the table button above the phone's keyboard, to add a table, rows and columns. Tables typed by hand work too.
+- If two devices changed different cells or rows of a table, both changes stay. If both changed the same words, the
+  other version stands below the table, not in the middle of it.
+- The note list shows the words of a table without the lines between them.
+- A 100 KB note full of tables opens in 45 ms, 0.8.0 took 118 ms to show it as plain text. Typing in a table takes no longer
+  than in normal text. 20,000 random edits lost no letter.
+- A hidden private folder. **Settings, Make a private folder**, then type your secret word in the search box and press
+  Enter to open it with a PIN, a passphrase or your fingerprint. It syncs to your other devices even while it is locked
+  there, and closes by itself. Nothing in the app shows whether there is one. All devices need this version. Read
+  [what it protects against](README.md#private-folder) first. In 1,002 random runs of sync with 25,208 edits no word was lost,
+  and in the Android emulator 20 of 20 private notes arrived with the app closed.
+- Fixed: after Enter in the search box, shortcuts such as Ctrl+N and Ctrl+L did nothing until you clicked somewhere.
+- A right click moves the cursor to the place you clicked. Before, the menu worked on the place where it was.
+- The keyboard of the phone no longer learns what you type in the search box.
+
 ## 0.8.0 (2026-12-31)
 
 - Pictures in notes. On Windows, paste a screenshot or a copied picture file with Ctrl+V, or right-click and choose

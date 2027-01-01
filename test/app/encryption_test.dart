@@ -248,8 +248,12 @@ void main() {
       phoneKey = null;
       Converter(settings.place, loadSodium()).turnOn(passphrase);
       Future<Object?> answer(MethodCall call) async {
-        Uint8List turned(Object? bytes) =>
-            Uint8List.fromList([for (final b in bytes! as Uint8List) b ^ phoneKey![0]]);
+        Uint8List turned(Object? sent) {
+          final [name as String, bytes as Uint8List] = sent! as List<Object?>;
+          expect(name, 'notes');
+          return Uint8List.fromList([for (final b in bytes) b ^ phoneKey![0]]);
+        }
+
         void ask() {
           questions++;
           // The question covers the app, which is in front again only after the answer.
@@ -494,7 +498,7 @@ void main() {
       await openSettings(tester);
       expect(find.text('Lock now'), findsOneWidget);
       expect(find.text('Unlock with fingerprint'), findsNothing);
-      expect(Fingerprint(settings).isOn, isFalse);
+      expect(Fingerprint(() => settings.fingerprintFile).isOn, isFalse);
       await close(tester);
     });
   });

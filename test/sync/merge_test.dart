@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tailleaf/editor/markdown_parser.dart';
 import 'package:tailleaf/sync/merge.dart';
 
 String merge(String? base, String mine, String theirs) =>
@@ -24,6 +25,63 @@ void main() {
 
   test('the same words changed twice are both kept', () {
     expect(merge('at noon', 'at one', 'at two'), 'at one\n> *Also changed on Phone:*\n> at two');
+  });
+
+  group('tables', () {
+    const t = '| a | b |\n|---|---|\n| one | two |\n| three | four |\n\nend';
+
+    test('different rows, and different cells of one row', () {
+      expect(
+          mergeTexts(t, t.replaceFirst('one', '1'), t.replaceFirst('four', '4'), source: 'x'),
+          t.replaceFirst('one', '1').replaceFirst('four', '4'));
+      expect(
+          mergeTexts(t, t.replaceFirst('one', '1'), t.replaceFirst('two', '2'), source: 'x'),
+          t.replaceFirst('one', '1').replaceFirst('two', '2'));
+    });
+
+    test('the same words of a cell: the other version stands below the table', () {
+      expect(
+          mergeTexts(t, t.replaceFirst('one', 'mine'), t.replaceFirst('one', 'theirs'),
+              source: 'on Phone'),
+          '| a | b |\n|---|---|\n| mine | two |\n| three | four |\n'
+          '> *Also changed on Phone:*\n> | theirs | two |\n\nend');
+      const only = '| a |\n|---|\n| one |';
+      expect(
+          mergeTexts(only, only.replaceFirst('one', 'x'), only.replaceFirst('one', 'y'),
+              source: 'on Phone'),
+          '| a |\n|---|\n| x |\n> *Also changed on Phone:*\n> | y |');
+    });
+
+    test('a row here, a column there', () {
+      final row = t.replaceFirst('| four |\n', '| four |\n| five | six |\n');
+      const column = '| a | b | c |\n| --- | --- | --- |\n| one | two | x |\n'
+          '| three | four | y |\n\nend';
+      for (final merged in [
+        mergeTexts(t, row, column, source: 'x'),
+        mergeTexts(t, column, row, source: 'x'),
+      ]) {
+        final rows = merged.split('\n');
+        expect(rows[0], '| a | b | c |');
+        expect(tableCells(rows[1]), hasLength(3));
+        for (final word in ['one', 'two', 'three', 'four', 'five', 'six', 'x', 'y']) {
+          expect(merged, contains(word));
+        }
+        expect(merged, isNot(contains('Also')));
+      }
+    });
+
+    test('a column on each side is still one table', () {
+      final merged = mergeTexts(
+        t,
+        '| a | b | c |\n|---|---|---|\n| one | two | x |\n| three | four | |\n\nend',
+        '| a | b | d |\n|---|---|---|\n| one | two | y |\n| three | four | |\n\nend',
+        source: 'x',
+      );
+      final rows = merged.split('\n');
+      expect(tableCells(rows[0]), hasLength(4));
+      expect(tableCells(rows[1]), hasLength(4));
+      expect(merged, allOf(contains('x'), contains('y'), contains('c'), contains('d')));
+    });
   });
 
   test('work on a removed line stays', () {

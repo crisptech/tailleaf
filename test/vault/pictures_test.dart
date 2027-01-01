@@ -161,6 +161,31 @@ void main() {
     }
   });
 
+  test('an index from 0.8.0 shows tables without bars, and nothing else is written again', () {
+    final file = File(p.join(temp.path, 'bars.db'));
+    NoteIndex.open(file)
+      ..put(
+          path: 'a.md',
+          title: '| Plant | Water |',
+          snippet: '|---|---| \u00B7 | Basil | daily |',
+          modified: 1,
+          size: 1,
+          hash: 'h',
+          body: '| Plant | Water |\n|---|---|\n| Basil | **daily** |')
+      ..put(path: 'b.md', title: 'b', snippet: 'kept', modified: 1, size: 1, hash: 'h', body: 'z')
+      ..close();
+    sqlite3.open(file.path)
+      ..execute('PRAGMA user_version = 4')
+      ..close();
+    final now = NoteIndex.open(file);
+    final notes = {for (final note in now.all()) note.path: note};
+    expect(notes['a.md']!.title, 'Plant \u00B7 Water');
+    expect(notes['a.md']!.snippet, 'Basil \u00B7 daily');
+    expect(notes['b.md']!.snippet, 'kept');
+    expect(now.search('basil').single.snippet, isNot(contains('|')));
+    now.close();
+  });
+
   // ------------------------------------------------------------- encryption
 
   /// Notes with pictures, one of them only in a deleted note and one in none.

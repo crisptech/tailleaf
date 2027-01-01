@@ -35,6 +35,10 @@ class ParagraphPainter implements TextPainter {
 
   // Reuse is by object, so equal text in two notes never costs a comparison.
   var _pool = HashMap<InlineSpan, _Line>.identity();
+
+  /// More lines for spans that the note has more than once. Equal rows of two tables
+  /// are not equally wide, so they cannot share one.
+  var _twins = HashMap<InlineSpan, List<_Line>>.identity();
   List<_Line> _lines = const [];
 
   /// Where each line starts, in characters. One extra entry holds the length.
@@ -174,7 +178,12 @@ class ParagraphPainter implements TextPainter {
     for (final line in _pool.values) {
       line.dispose();
     }
+    for (final line in _twins.values.expand((lines) => lines)) {
+      line.dispose();
+    }
     _pool = HashMap.identity();
+    _twins = HashMap.identity();
+    _ruler = null;
     _lines = const [];
     _template?.dispose();
     _template = null;
@@ -207,6 +216,15 @@ class ParagraphPainter implements TextPainter {
     return children == null || children.isEmpty ? null : children;
   }
 
+  _Ruler? _ruler;
+
+  _Ruler _rulerFor(TextStyle? base) {
+    final old = _ruler;
+    if (old != null && old.base == base) return old;
+    return _ruler = _Ruler(
+        base, (span) => _painter(TextSpan(style: base, children: [span]), strut: false));
+  }
+
   _Line _makeLine(InlineSpan span, TextStyle? base) {
     final text = span.toPlainText(includeSemanticsLabels: false);
     final newline = text.indexOf('\n');
@@ -220,8 +238,14 @@ class ParagraphPainter implements TextPainter {
       wellFormed: !hasBreak || newline == text.length - 1,
       look: span is LineSpan ? span.look : null,
       em: span is LineSpan ? _textScaler.scale(span.look.fontSize) : 0,
+      cells: [
+        if (span is LineSpan)
+          for (final cell in span.look.cells ?? const <CellLook>[])
+            _Cell(cell, _rulerFor(base)),
+      ],
     );
   }
+
   @override
   void layout({double minWidth = 0.0, double maxWidth = double.infinity}) {
     assert(!_disposed);
@@ -241,20 +265,34 @@ class ParagraphPainter implements TextPainter {
   }
 
   bool _layoutLines(List<InlineSpan> spans, double minWidth, double maxWidth) {
-    final old = _pool;
+    final old = _pool, oldTwins = _twins;
+    final twins = HashMap<InlineSpan, List<_Line>>.identity();
     final next = HashMap<InlineSpan, _Line>.identity();
     final lines = <_Line>[];
     var ok = true;
     for (var i = 0; i < spans.length; i++) {
       final span = spans[i];
-      final line = next[span] ??= old.remove(span) ?? _makeLine(span, _text!.style);
+      var line = next[span];
+      if (line == null) {
+        line = next[span] = old.remove(span) ?? _makeLine(span, _text!.style);
+      } else if (line.cells.isNotEmpty) {
+        final spare = oldTwins[span];
+        line = spare == null || spare.isEmpty
+            ? _makeLine(span, _text!.style)
+            : spare.removeAt(0);
+        (twins[span] ??= []).add(line);
+      }
       lines.add(line);
       ok = ok && line.wellFormed && line.hasBreak == (i < spans.length - 1);
     }
     for (final line in old.values) {
       line.dispose();
     }
+    for (final line in oldTwins.values.expand((lines) => lines)) {
+      line.dispose();
+    }
     _pool = next;
+    _twins = twins;
     if (ok) _place(lines, minWidth, maxWidth);
     return ok;
   }
@@ -265,7 +303,16 @@ class ParagraphPainter implements TextPainter {
     var offset = 0;
     var top = 0.0;
     var width = 0.0;
+    var table = 0;
     for (var i = 0; i < lines.length; i++) {
+      if (i >= table && lines[i].cells.isNotEmpty) {
+        table = i + 1;
+        while (table < lines.length &&
+            (lines[table].cells.isNotEmpty || lines[table].isTableRule)) {
+          table++;
+        }
+        _Columns.fit(lines, i, table, maxWidth);
+      }
       final line = lines[i]..layout(minWidth, maxWidth);
       starts[i] = offset;
       tops[i] = top;
@@ -292,11 +339,13 @@ class ParagraphPainter implements TextPainter {
 
   @override
   double get minIntrinsicWidth => _lines.fold(
-      0, (widest, line) => math.max(widest, line.painter.minIntrinsicWidth));
+      0, (widest, line) => math.max(
+          widest, line.cells.isEmpty ? line.painter.minIntrinsicWidth : line.width));
 
   @override
   double get maxIntrinsicWidth => _lines.fold(
-      0, (widest, line) => math.max(widest, line.painter.maxIntrinsicWidth));
+      0, (widest, line) => math.max(
+          widest, line.cells.isEmpty ? line.painter.maxIntrinsicWidth : line.width));
 
   @override
   bool get didExceedMaxLines =>
@@ -309,7 +358,10 @@ class ParagraphPainter implements TextPainter {
 
   @override
   double computeDistanceToActualBaseline(TextBaseline baseline) =>
-      _lines.first.painter.computeDistanceToActualBaseline(baseline);
+      _lines.first.cells.isEmpty
+          ? _lines.first.painter.computeDistanceToActualBaseline(baseline)
+          : _lines.first.cellTop +
+              _lines.first.cells.first.painter.computeDistanceToActualBaseline(baseline);
 
   @override
   List<TextBox>? get inlinePlaceholderBoxes => const [];
@@ -338,12 +390,23 @@ class ParagraphPainter implements TextPainter {
         _drawings.picture(canvas, line, rect.shift(at), _textDirection, _textScaler);
         continue;
       }
+      if (line.isTableRule) continue;
+      if (line.cells.isNotEmpty) {
+        for (final cell in line.cells) {
+          cell.painter.paint(canvas, at.translate(cell.left, line.cellTop));
+        }
+        continue;
+      }
       if (line.look != null) _drawings.front(canvas, line, at, _textDirection, _textScaler);
       line.painter.paint(canvas, at);
     }
   }
 
   static final _drawings = _Drawings();
+
+  /// For tests: whether the text of each cell of a table is laid out to measure it,
+  /// which is exact and slow.
+  static bool measuresExactly = false;
 
   /// Paints what belongs behind the text and behind the selection: code boxes,
   /// quote bars and rules.
@@ -369,7 +432,16 @@ class ParagraphPainter implements TextPainter {
       );
       _drawings.behind(canvas, area, _lines[first], _lines[i - 1], i == _lines.length);
       for (var k = first; k < i; k++) {
-        _drawings.inlineCode(canvas, _lines[k], offset.translate(_lines[k].indent, _tops[k]));
+        final line = _lines[k], at = offset.translate(line.indent, _tops[k]);
+        if (line.cells.isEmpty) {
+          _drawings.inlineCode(canvas, line.painter, line.look!.code, line, at);
+          continue;
+        }
+        _drawings.grid(canvas, line, at);
+        for (final cell in line.cells) {
+          _drawings.inlineCode(canvas, cell.painter, cell.look.code, line,
+              at.translate(cell.left, line.cellTop));
+        }
       }
     }
   }
@@ -407,6 +479,11 @@ class ParagraphPainter implements TextPainter {
     if (_lines[i].caretAt(position.offset - _starts[i]) case final caret?) {
       return caret.topLeft.translate(0, _tops[i]);
     }
+    if (_lines[i].cellAt(position.offset - _starts[i]) case final cell?) {
+      return cell.painter
+          .getOffsetForCaret(cell.inside(_inside(i, position)), caretPrototype)
+          .translate(cell.left, _tops[i] + _lines[i].cellTop);
+    }
     return _lines[i]
         .painter
         .getOffsetForCaret(_inside(i, position), caretPrototype)
@@ -417,6 +494,10 @@ class ParagraphPainter implements TextPainter {
   double getFullHeightForCaret(TextPosition position, Rect caretPrototype) {
     final i = _lineAt(position.offset);
     if (_lines[i].caretAt(position.offset - _starts[i]) case final caret?) return caret.height;
+    if (_lines[i].cellAt(position.offset - _starts[i]) case final cell?) {
+      return cell.painter
+          .getFullHeightForCaret(cell.inside(_inside(i, position)), caretPrototype);
+    }
     return _lines[i]
         .painter
         .getFullHeightForCaret(_inside(i, position), caretPrototype);
@@ -458,6 +539,13 @@ class ParagraphPainter implements TextPainter {
         }
         continue;
       }
+      if (_lines[i].isTableRule) continue;
+      if (_lines[i].cells.isNotEmpty) {
+        boxes.addAll(_lines[i].cellBoxes(
+            selection.start - _starts[i], selection.end - _starts[i], y,
+            boxHeightStyle, boxWidthStyle));
+        continue;
+      }
       final inside = TextSelection(
         baseOffset: math.max(selection.start - _starts[i], 0),
         extentOffset: math.min(selection.end - _starts[i], _lines[i].length),
@@ -487,6 +575,14 @@ class ParagraphPainter implements TextPainter {
       final before = y < rect.top || y <= rect.bottom && offset.dx < rect.center.dx;
       return TextPosition(offset: _starts[i] + (before ? 0 : _lines[i].textLength));
     }
+    if (_lines[i].cellUnder(offset.dx) case final cell?) {
+      final position = cell.painter
+          .getPositionForOffset(offset.translate(-cell.left, -_tops[i] - _lines[i].cellTop));
+      return TextPosition(
+        offset: position.offset + _starts[i] + cell.look.start,
+        affinity: position.affinity,
+      );
+    }
     final position =
         _lines[i].painter.getPositionForOffset(offset.translate(-_lines[i].indent, -_tops[i]));
     return TextPosition(
@@ -498,14 +594,19 @@ class ParagraphPainter implements TextPainter {
   @override
   ui.GlyphInfo? getClosestGlyphForOffset(Offset offset) {
     final i = _lineAtY(offset.dy);
-    final glyph = _lines[i]
-        .painter
-        .getClosestGlyphForOffset(offset.translate(-_lines[i].indent, -_tops[i]));
+    final cell = _lines[i].cellUnder(offset.dx);
+    final shift = Offset(
+      cell?.left ?? _lines[i].indent,
+      _tops[i] + (cell == null ? 0 : _lines[i].cellTop),
+    );
+    final glyph =
+        (cell?.painter ?? _lines[i].painter).getClosestGlyphForOffset(offset - shift);
     if (glyph == null) return null;
     final range = glyph.graphemeClusterCodeUnitRange;
+    final start = _starts[i] + (cell?.look.start ?? 0);
     return ui.GlyphInfo(
-      glyph.graphemeClusterLayoutBounds.translate(_lines[i].indent, _tops[i]),
-      TextRange(start: range.start + _starts[i], end: range.end + _starts[i]),
+      glyph.graphemeClusterLayoutBounds.shift(shift),
+      TextRange(start: range.start + start, end: range.end + start),
       glyph.writingDirection,
     );
   }
@@ -519,6 +620,22 @@ class ParagraphPainter implements TextPainter {
     var inside = _inside(i, position);
     if (_lines[i].picture != null && inside.offset < _lines[i].textLength) {
       return TextRange(start: _starts[i], end: _starts[i] + _lines[i].textLength);
+    }
+    if (_lines[i].cellAt(inside.offset) case final cell? when inside.offset < _lines[i].textLength) {
+      if (inside.offset < cell.look.start || inside.offset >= cell.look.end) {
+        // What is between two cells goes by in one step.
+        final next = _lines[i].cells.where((c) => c.look.start > inside.offset).firstOrNull;
+        final before = _lines[i].cells.lastWhere((c) => c.look.end <= inside.offset,
+            orElse: () => cell);
+        return _outside(
+          i,
+          TextRange(
+            start: before.look.end <= inside.offset ? before.look.end : 0,
+            end: next?.look.start ?? _lines[i].textLength,
+          ),
+        );
+      }
+      return _outside(i, cell.outside(cell.painter.getWordBoundary(cell.inside(inside))));
     }
     if (inside.offset == 0 && inside.affinity == TextAffinity.upstream) {
       // Looking back from the start of a line finds the break before it.
@@ -537,6 +654,10 @@ class ParagraphPainter implements TextPainter {
     final i = _lineAt(position.offset);
     final line = _lines[i];
     if (line.length == 0) return TextRange.collapsed(_starts[i]);
+    if (line.cellAt(position.offset - _starts[i]) case final cell?) {
+      return _outside(
+          i, cell.outside(cell.painter.getLineBoundary(cell.inside(_inside(i, position)))));
+    }
     final range = line.painter.getLineBoundary(_inside(i, position));
     // The break is not part of its line, or End would jump to the next one.
     final end = line.hasBreak ? line.length - 1 : line.length;
@@ -552,6 +673,7 @@ class ParagraphPainter implements TextPainter {
     final all = <ui.LineMetrics>[];
     for (var i = 0; i < _lines.length; i++) {
       final line = _lines[i];
+      if (line.isTableRule) continue;
       if (line.length == 0 && _lines.length > 1) {
         all.add(_emptyLine(i, all.length));
         continue;
@@ -579,7 +701,7 @@ class ParagraphPainter implements TextPainter {
           height: m.height,
           width: m.width,
           left: m.left + line.indent,
-          baseline: m.baseline + _tops[i],
+          baseline: m.baseline + _tops[i] + line.cellTop,
           lineNumber: all.length,
         ));
       }
@@ -625,6 +747,10 @@ class ParagraphPainter implements TextPainter {
         : offset - 1;
   }
 
+  /// Where the table on the line of [offset] has its columns. For tests.
+  @visibleForTesting
+  List<double>? columnsAt(int offset) => _lines[_lineAt(offset)].columns;
+
   /// How many lines were laid out since the last call. For tests.
   @visibleForTesting
   int takeLayoutCount() {
@@ -653,11 +779,73 @@ class _Line {
     this.wellFormed = true,
     this.look,
     this.em = 0,
+    this.cells = const [],
   });
 
   static int layouts = 0;
 
   final TextPainter painter;
+
+  /// Of a line of a table. The [painter] of such a line is never laid out.
+  final List<_Cell> cells;
+
+  /// Where the columns begin, and where the last one ends.
+  Float64List? columns;
+
+  /// The table that this line was last laid out in, and its place there.
+  _Columns? table;
+  int row = 0;
+
+  bool get isTableRule => look?.tableRule ?? false;
+  bool get isTableHead => row == 0;
+
+  /// The room above the text of a cell, which is the same as below.
+  double get cellTop => cells.isEmpty ? 0 : em * 0.4;
+
+  /// The cell that the cursor is in at [offset], or null if this is no table.
+  _Cell? cellAt(int offset) {
+    if (cells.isEmpty) return null;
+    var found = cells.first;
+    for (final cell in cells) {
+      if (cell.look.start > offset) break;
+      found = cell;
+    }
+    return found;
+  }
+
+  /// The cell at [x], the nearest one if there is none.
+  _Cell? cellUnder(double x) {
+    if (cells.isEmpty) return null;
+    var i = 0;
+    while (i + 1 < cells.length && columns![i + 1] <= x) {
+      i++;
+    }
+    return cells[i];
+  }
+
+  /// Whole cells for a selection of more than one, otherwise its text.
+  Iterable<TextBox> cellBoxes(int start, int end, double y, ui.BoxHeightStyle heightStyle,
+      ui.BoxWidthStyle widthStyle) sync* {
+    for (final (i, cell) in cells.indexed) {
+      final CellLook(start: from, end: to) = cell.look;
+      if (end < from || start > to) continue;
+      final more = start < from || end > to;
+      if (more) {
+        if (end == from || start == to && from != to) continue;
+        yield TextBox.fromLTRBD(
+            columns![i], y, columns![i + 1], y + height, TextDirection.ltr);
+        continue;
+      }
+      for (final box in cell.painter.getBoxesForSelection(
+        TextSelection(baseOffset: start - from, extentOffset: end - from),
+        boxHeightStyle: heightStyle,
+        boxWidthStyle: widthStyle,
+      )) {
+        yield TextBox.fromLTRBD(box.left + cell.left, box.top + y + cellTop,
+            box.right + cell.left, box.bottom + y + cellTop, box.direction);
+      }
+    }
+  }
 
   /// In characters, with the line break.
   final int length;
@@ -714,6 +902,9 @@ class _Line {
 
   void dispose() {
     painter.dispose();
+    for (final cell in cells) {
+      cell.dispose();
+    }
     number?.dispose();
     note?.dispose();
   }
@@ -726,12 +917,23 @@ class _Line {
   double? _maxWidth;
 
   Iterable<ui.LineMetrics> get metrics {
+    if (cells.isNotEmpty) {
+      // The tallest cell has a line for each place that the cursor can go to.
+      return cells
+          .reduce((a, b) => b.height > a.height ? b : a)
+          .painter
+          .computeLineMetrics();
+    }
     final all = painter.computeLineMetrics();
     return hasBreak ? all.take(all.length - 1) : all;
   }
 
   void layout(double minWidth, double maxWidth) {
     if (minWidth == _minWidth && maxWidth == _maxWidth) return;
+    _minWidth = minWidth;
+    _maxWidth = maxWidth;
+    // [_Columns] has done it.
+    if (cells.isNotEmpty) return;
     layouts++;
     painter.layout(
       minWidth: math.max(0, minWidth - indent),
@@ -740,6 +942,7 @@ class _Line {
     width = painter.width + indent;
     height = painter.height;
     if (hasBreak) height -= painter.computeLineMetrics().last.height;
+    if (isTableRule) width = height = 0;
     if (look?.picture case final name?) {
       final space = em * 0.4;
       final size = _pictureSize(name, maxWidth.isFinite ? math.max(1, maxWidth) : _tallest);
@@ -747,8 +950,294 @@ class _Line {
       width = size.width;
       height = size.height + space * 2;
     }
-    _minWidth = minWidth;
-    _maxWidth = maxWidth;
+  }
+}
+
+/// Says how wide the text of a cell is without laying it out, which takes most of the
+/// time of opening a note with long tables. It adds up the widths of the letters, so it
+/// can be wrong by a pixel or two where a font moves two of them together.
+class _Ruler {
+  _Ruler(this.base, this.make);
+
+  final TextStyle? base;
+  final TextPainter Function(InlineSpan span) make;
+
+  /// Each way of writing, by what it is made from: the one around it and its own style.
+  final _numbers = <(int, TextStyle), int>{};
+  final _styles = <TextStyle>[const TextStyle()];
+  final _widths = <Float64List>[Float64List(_known)];
+
+  /// How tall a line is, by the ways of writing in it.
+  final _heights = <int, double>{};
+
+  /// Latin letters. Others can change shape beside each other, and are laid out.
+  static const _known = 0x250;
+
+  int _numberOf(int around, TextStyle? style) => style == null
+      ? around
+      : _numbers[(around, style)] ??= () {
+          _styles.add(_styles[around].merge(style));
+          _widths.add(Float64List(_known));
+          return _styles.length - 1;
+        }();
+
+  double _width(int style, int letter) {
+    final known = _widths[style][letter];
+    if (known > 0) return known;
+    // All common ones at once, each on a line of its own.
+    final all = letter > 0x20 && letter < 0x7F
+        ? [for (var i = 0x21; i < 0x7F; i++) i]
+        : [letter];
+    final painter = make(TextSpan(
+      style: _styles[style],
+      // A space by itself counts as nothing.
+      text: letter == 0x20 ? 'n n\nnn' : String.fromCharCodes(all).split('').join('\n'),
+    ))
+      ..layout();
+    final lines = painter.computeLineMetrics();
+    painter.dispose();
+    if (letter == 0x20) {
+      _widths[style][letter] = math.max(1e-9, lines[0].width - lines[1].width);
+    } else {
+      for (final (i, letter) in all.indexed) {
+        _widths[style][letter] = math.max(1e-9, lines[i].width);
+      }
+    }
+    return _widths[style][letter];
+  }
+
+  /// Null if it has to be laid out.
+  ({double natural, double least, double height})? measure(InlineSpan span) {
+    var all = 0.0, word = 0.0, longest = 0.0, used = 0;
+    var last = 0x20;
+    bool add(InlineSpan span, int around) {
+      if (span is! TextSpan) return false;
+      final style = _numberOf(around, span.style);
+      if (style > 60) return false;
+      if (span.text case final text? when text.isNotEmpty) {
+        used |= 1 << style;
+        for (var i = 0; i < text.length; i++) {
+          final letter = text.codeUnitAt(i);
+          // Lines are not counted to the last space, which is only there while typing.
+          if (letter < 0x20 || letter >= 0x7F && letter < 0xC0 || letter >= _known) return false;
+          if (letter == 0x20 && last == 0x20) return false;
+          last = letter;
+          final width = _width(style, letter);
+          all += width;
+          if (letter == 0x20) {
+            longest = math.max(longest, word);
+            word = 0;
+          } else {
+            word += width;
+          }
+        }
+      }
+      return span.children?.every((child) => add(child, style)) ?? true;
+    }
+
+    if (!add(span, 0) || last == 0x20) return null;
+    return (
+      natural: all.ceilToDouble(),
+      least: math.max(longest, word).ceilToDouble(),
+      height: _heights[used] ??= () {
+        final painter = make(span)..layout();
+        final height = painter.height;
+        painter.dispose();
+        return height;
+      }(),
+    );
+  }
+}
+
+class _Cell {
+  _Cell(this.look, this._ruler);
+
+  final CellLook look;
+  final _Ruler _ruler;
+
+  /// Most cells of a long table are never seen, so their text is laid out only when
+  /// something asks for it.
+  TextPainter get painter =>
+      _painter ??= _layout(_ruler.make(look.span)..textAlign = look.align);
+  TextPainter? _painter;
+
+  TextPainter _layout(TextPainter painter) => painter
+    ..layout(minWidth: _wrapped ?? 0, maxWidth: _wrapped ?? double.infinity);
+
+  void dispose() => _painter?.dispose();
+
+  /// Where the text begins, from the left of the line.
+  double get left =>
+      _x +
+      (_wrapped != null
+          ? 0
+          : switch (look.align) {
+              TextAlign.center => (_room - painter.width.ceilToDouble()) / 2,
+              TextAlign.right => _room - painter.width.ceilToDouble(),
+              _ => 0,
+            });
+
+  /// The room for the text, and where it begins.
+  double _x = 0, _room = 0;
+
+  /// What the text needs on one line, how tall it is then, and its longest word.
+  double _natural = -1, _low = 0, _least = 0;
+
+  double get natural {
+    if (_natural < 0) measure();
+    return _natural;
+  }
+
+  /// Asking the painter each time takes longer than all the rest.
+  double height = 0;
+
+  /// The width it is laid out for, or null if it needed no more than one line.
+  double? _wrapped;
+
+  void measure() {
+    final found = ParagraphPainter.measuresExactly ? null : _ruler.measure(look.span);
+    _natural = found?.natural ?? painter.maxIntrinsicWidth.ceilToDouble();
+    _least = found?.least ?? painter.minIntrinsicWidth.ceilToDouble();
+    height = _low = found?.height ?? painter.height;
+  }
+
+  void fit(double x, double width) {
+    _x = x;
+    _room = width;
+    // Sums of widths are off by a tiny bit.
+    if (natural <= width + 0.01) {
+      if (_wrapped != null) {
+        _wrapped = null;
+        // A painter that was wrapped forgets the spaces at its breaks.
+        _painter?.dispose();
+        _painter = null;
+        height = _low;
+      }
+      return;
+    }
+    if (_wrapped == width) return;
+    _wrapped = width;
+    if (_painter case final painter?) _layout(painter);
+    height = painter.height;
+  }
+
+  /// [position] of the line as seen from inside this cell.
+  TextPosition inside(TextPosition position) => TextPosition(
+        offset: (position.offset - look.start).clamp(0, look.end - look.start),
+        affinity: position.affinity,
+      );
+
+  TextRange outside(TextRange range) =>
+      TextRange(start: range.start + look.start, end: range.end + look.start);
+}
+
+/// Shares out the width of a table among its columns.
+class _Columns {
+  _Columns(this._rows, this._maxWidth);
+
+  final int _rows;
+  final double _maxWidth;
+  Float64List? _columns;
+
+  /// Lays out the lines from [first] to before [end], unless they are as they were.
+  static void fit(List<_Line> all, int first, int end, double maxWidth) {
+    // The line being typed is new each time.
+    final old = all[first].table ?? all[end - 1].table;
+    if (old != null && old._rows == end - first && old._maxWidth == maxWidth) {
+      var i = first;
+      while (i < end &&
+          (all[i].isTableRule || identical(all[i].table, old) && all[i].row == i - first)) {
+        i++;
+      }
+      if (i == end) return;
+    }
+    final table = _Columns(end - first, maxWidth);
+    // Every key in a table comes through here, so these loops make no objects.
+    final natural = <double>[];
+    for (var row = first; row < end; row++) {
+      final cells = all[row].cells;
+      var isNew = false;
+      for (var i = 0; i < cells.length; i++) {
+        if (i == natural.length) natural.add(0);
+        isNew |= cells[i]._natural < 0;
+        natural[i] = math.max(natural[i], cells[i].natural);
+      }
+      if (isNew) _Line.layouts++;
+    }
+    final em = all[first].em, side = em * 0.7;
+    final room = math.max(0.0, maxWidth - 1 - natural.length * 2 * side);
+    // An empty column is still wide enough to click on.
+    for (var i = 0; i < natural.length; i++) {
+      natural[i] = math.max(natural[i], em * 1.5);
+    }
+    var widths = natural;
+    if (natural.fold(0.0, (a, b) => a + b) > room) {
+      // No column asks for more than half, so that the others stay as they are
+      // while more is written in a long cell. What is left over goes to the long ones.
+      final half = room / 2;
+      final long = natural.where((w) => w > half).length;
+      for (var i = 0; i < natural.length; i++) {
+        natural[i] = math.min(natural[i], half);
+      }
+      final spare = room - natural.fold(0.0, (a, b) => a + b);
+      if (spare >= 0) {
+        for (var i = 0; i < natural.length; i++) {
+          if (natural[i] == half) natural[i] += spare / math.max(1, long);
+        }
+      }
+    }
+    if (natural.fold(0.0, (a, b) => a + b) > room + 0.01) {
+      final least = List.filled(natural.length, em * 1.5);
+      for (var row = first; row < end; row++) {
+        final cells = all[row].cells;
+        for (var i = 0; i < cells.length; i++) {
+          least[i] = math.min(math.max(least[i], cells[i]._least), em * 12);
+        }
+      }
+      final needed = least.fold(0.0, (a, b) => a + b);
+      widths = needed >= room
+          // Not even the longest words fit, so they break.
+          ? [for (final w in least) w * room / needed]
+          : [
+              for (var i = 0; i < natural.length; i++)
+                least[i] +
+                    math.max(0, natural[i] - least[i]) *
+                        (room - needed) /
+                        [
+                          for (var k = 0; k < natural.length; k++)
+                            math.max(0.0, natural[k] - least[k]),
+                        ].fold(0.0, (a, b) => a + b),
+            ];
+    }
+    final columns = Float64List(natural.length + 1);
+    for (var i = 0; i < natural.length; i++) {
+      columns[i + 1] = columns[i] + widths[i].floorToDouble() + 2 * side;
+    }
+    final before = old?._columns;
+    var same = before != null && before.length == columns.length;
+    for (var i = 0; same && i < columns.length; i++) {
+      same = columns[i] == before![i];
+    }
+    table._columns = same ? before : columns;
+    for (var row = first; row < end; row++) {
+      final line = all[row];
+      if (line.isTableRule) continue;
+      line
+        ..table = table
+        ..row = row - first;
+      // While somebody types, most rows already stand where they belong.
+      if (identical(line.columns, table._columns)) continue;
+      line
+        ..columns = table._columns
+        ..width = columns.last + 1;
+      var tall = 0.0;
+      final cells = line.cells;
+      for (var i = 0; i < cells.length; i++) {
+        cells[i].fit(columns[i] + side, columns[i + 1] - columns[i] - 2 * side);
+        tall = math.max(tall, cells[i].height);
+      }
+      line.height = tall + 2 * line.cellTop;
+    }
   }
 }
 
@@ -787,12 +1276,28 @@ class _Drawings {
     }
   }
 
-  void inlineCode(Canvas canvas, _Line line, Offset at) {
-    for (final (start, end) in line.look!.code) {
+  /// The lines around the cells of one line of a table.
+  void grid(Canvas canvas, _Line line, Offset at) {
+    final columns = line.columns!;
+    final paint = Paint()..color = line.look!.line;
+    final left = at.dx.roundToDouble(), top = at.dy.roundToDouble();
+    final bottom = (at.dy + line.height).roundToDouble();
+    final right = (at.dx + columns.last).roundToDouble();
+    if (line.isTableHead) canvas.drawRect(Rect.fromLTRB(left, top, right, top + 1), paint);
+    canvas.drawRect(Rect.fromLTRB(left, bottom, right, bottom + 1), paint);
+    for (final x in columns) {
+      final side = (at.dx + x).roundToDouble();
+      canvas.drawRect(Rect.fromLTRB(side, top, side + 1, bottom + 1), paint);
+    }
+  }
+
+  void inlineCode(
+      Canvas canvas, TextPainter painter, List<(int, int)> code, _Line line, Offset at) {
+    for (final (start, end) in code) {
       final half = line.em * 0.7;
       // One box per row, though the marks around the code have boxes of their own.
       final rows = <Rect>[];
-      for (final box in line.painter.getBoxesForSelection(
+      for (final box in painter.getBoxesForSelection(
         TextSelection(baseOffset: start, extentOffset: end),
       )) {
         final rect = box.toRect();

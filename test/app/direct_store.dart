@@ -14,6 +14,8 @@ class DirectStore implements NoteStore {
   /// Makes every save fail, like a full or locked disk.
   bool broken = false;
 
+  void afterWrite() {}
+
   /// Runs just before the answer of a slow call arrives.
   void Function()? meanwhile;
 
@@ -29,6 +31,7 @@ class DirectStore implements NoteStore {
   Future<T> _run<T>(T Function() work, {bool writes = false}) async {
     if (writes && broken) throw const VaultException('The disk is full.');
     final result = work();
+    if (writes) afterWrite();
     await Future<void>.value();
     meanwhile?.call();
     return result;
@@ -36,6 +39,8 @@ class DirectStore implements NoteStore {
 
   @override
   Future<List<NoteSummary>> list() => _run(vault.list);
+  @override
+  Future<MovingNote> take(String path) => _run(() => vault.take(path));
   @override
   Future<List<TrashedNote>> trash() => _run(vault.trash);
   @override

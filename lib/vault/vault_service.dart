@@ -4,14 +4,26 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
+import 'package:sodium/sodium_sumo.dart' show SecureKey;
 
+import '../sync/letters.dart';
 import '../sync/sync_engine.dart';
 import '../sync/sync_state.dart';
+import 'boxes.dart';
 import 'convert.dart';
 import 'key_file.dart';
 import 'note_index.dart';
 import 'note_store.dart';
 import 'vault.dart';
+
+part 'box_service.dart';
+
+/// What an isolate of notes is told at its start.
+typedef _Setup = (VaultPlace, String?, KeptKey?, SyncSetup?, BoxSetup?);
+
+/// What it answers: where commands go, whether the notes are encrypted, and which
+/// private folder it is.
+typedef _Started = (SendPort, bool, String?);
 
 /// Runs a [Vault] in its own isolate, so that a slow disk never freezes the
 /// window. Calls run one at a time, in the order they were made. Sync runs there
@@ -35,21 +47,26 @@ class VaultService implements NoteStore {
   }) async {
     final place =
         VaultPlace(root: root, index: indexFile, book: sync?.bookFile, keyCopy: keyCopy);
+    final (isolate, (commands, sealed, _), replies) =
+        await _spawn((place, secret, key, sync, null));
+    return VaultService._(isolate, commands, replies, sync != null, sealed);
+  }
+
+  static Future<(Isolate, _Started, ReceivePort)> _spawn(_Setup setup) async {
     final ready = ReceivePort();
     final replies = ReceivePort();
     final isolate = await Isolate.spawn(
       _main,
-      (place, secret, key, sync, ready.sendPort, replies.sendPort, Isolate.current.controlPort),
+      (setup, ready.sendPort, replies.sendPort, Isolate.current.controlPort),
       debugName: 'vault',
     );
     final first = await ready.first;
-    if (first is! (SendPort, bool)) {
+    if (first is! _Started) {
       replies.close();
       isolate.kill();
       throw first is VaultException ? first : VaultException('$first');
     }
-    final (commands, sealed) = first;
-    return VaultService._(isolate, commands, replies, sync != null, sealed);
+    return (isolate, first, replies);
   }
 
   /// Does [work] in an isolate of its own. No vault may be open at [place].
@@ -138,6 +155,12 @@ class VaultService implements NoteStore {
         _waiting.remove(id)?.completeError(error, stack);
       case final SyncState state:
         _sync!._receive(state);
+      case _Letters(:final box?):
+        _sync?._letters.add(box);
+      case _Letters():
+        if (this case final BoxService service when !service._written.isClosed) {
+          service._written.add(null);
+        }
       case null:
         _changes.add(null);
     }
@@ -217,6 +240,10 @@ class VaultService implements NoteStore {
   @override
   Future<String> restore(String trashed, String path) => _call(_restore(trashed, path));
 
+  static MovingNote Function(Vault) _take(String path) => (vault) => vault.take(path);
+  @override
+  Future<MovingNote> take(String path) => _call(_take(path));
+
   @override
   Future<String> addPicture(Uint8List bytes) => _call(_addPicture(bytes));
   @override
@@ -229,6 +256,7 @@ class VaultService implements NoteStore {
     _replies.close();
     await _changes.close();
     await _sync?._states.close();
+    await _sync?._letters.close();
     _isolate.kill(priority: Isolate.immediate);
   }
 
@@ -251,22 +279,35 @@ class VaultService implements NoteStore {
     return Vault(root, File(VaultPlace.sealed(place.index)), keys: keys);
   }
 
-  static void _main(
-      (VaultPlace, String?, KeptKey?, SyncSetup?, SendPort, SendPort, SendPort) setup) {
-    final (place, secret, key, sync, ready, replies, owner) = setup;
+  static void _main((_Setup, SendPort, SendPort, SendPort) start) {
+    final (setup, ready, replies, owner) = start;
+    final (place, secret, key, sync, box) = setup;
     final root = place.root;
     final Vault vault;
+    Letters? letters;
+    String? id;
     try {
-      vault = _openVault(place, secret, key);
+      if (box == null) {
+        vault = _openVault(place, secret, key);
+      } else {
+        final LetterKeys keys;
+        (vault, id, keys) = BoxService._open(box, secret, key);
+        letters = Letters(vault, LetterStore(Directory(box.home)), id, keys,
+            name: box.name,
+            mobile: box.mobile,
+            onWritten: () => replies.send(const _Letters(null)));
+      }
     } on VaultException catch (e) {
       ready.send(e);
       return;
     } catch (e) {
-      ready.send(VaultException('The notes folder cannot be used: $e'));
+      ready.send(VaultException(box == null
+          ? 'The notes folder cannot be used: $e'
+          : 'This folder cannot be opened.'));
       return;
     }
     final commands = ReceivePort();
-    ready.send((commands.sendPort, vault.isSealed));
+    ready.send((commands.sendPort, vault.isSealed, id));
 
     SyncEngine? engine;
     Timer? soon;
@@ -283,6 +324,7 @@ class VaultService implements NoteStore {
             replies.send(null);
           }),
           onState: replies.send,
+          onLetters: (box) => replies.send(_Letters(box)),
         );
         replies.send(engine!.state);
       } catch (e) {
@@ -304,9 +346,20 @@ class VaultService implements NoteStore {
       });
     }
 
+    /// Takes in what came from other devices, and tells the screen.
+    void readLetters() {
+      if (letters!.read()) replies.send(null);
+    }
+
+    // What waits for another device must not wait for ever, see [Letters.patience].
+    final again = letters == null
+        ? null
+        : Timer.periodic(const Duration(minutes: 1), (_) => readLetters());
+
     StreamSubscription<FileSystemEvent>? watching;
     try {
-      watching = Directory(root)
+      // Nobody else writes into a private folder.
+      watching = box != null ? null : Directory(root)
           .watch(recursive: true)
           .listen((event) {
         // Our own temporary files, and the settings of other programs.
@@ -324,9 +377,11 @@ class VaultService implements NoteStore {
     left.listen((_) async {
       quiet?.cancel();
       soon?.cancel();
+      again?.cancel();
       commands.close();
       try {
         await engine?.stop();
+        letters?.close();
         vault.close();
       } finally {
         Isolate.exit();
@@ -347,13 +402,28 @@ class VaultService implements NoteStore {
         }
         return;
       }
+      if (work is Object? Function(Letters)) {
+        try {
+          if (identical(work, BoxService._read)) {
+            readLetters();
+            replies.send((id, null, null, null));
+          } else {
+            replies.send((id, work(letters!), null, null));
+          }
+        } catch (error, stack) {
+          failed(id, error, stack);
+        }
+        return;
+      }
       if (identical(work, _close)) {
+        again?.cancel();
         quiet?.cancel();
         soon?.cancel();
         unawaited(watching?.cancel());
         commands.close();
         left.close();
         await engine?.stop();
+        letters?.close();
       }
       try {
         final value = (work as Object? Function(Vault))(vault);
@@ -363,14 +433,27 @@ class VaultService implements NoteStore {
       }
       try {
         // Other devices get what this call changed.
-        if (!identical(work, _close)) engine?.replica.scan();
+        if (!identical(work, _close)) {
+          engine?.replica.scan();
+          letters?.scan();
+        }
       } catch (_) {
         // The next call or change tries again.
       }
       // Sync needs to know the files as they are now.
-      if (identical(work, _refresh)) startSync();
+      if (identical(work, _refresh)) {
+        startSync();
+        if (letters != null) readLetters();
+      }
     });
   }
+}
+
+/// Letters came for the private folder [box], or the open one has new ones to send.
+class _Letters {
+  const _Letters(this.box);
+
+  final String? box;
 }
 
 class _Sync implements SyncControl {
@@ -378,6 +461,23 @@ class _Sync implements SyncControl {
 
   final VaultService _service;
   final _states = StreamController<SyncState>.broadcast();
+  final _letters = StreamController<String>.broadcast();
+
+  @override
+  Stream<String> get letters => _letters.stream;
+
+  static void _changed(SyncEngine engine) => engine.lettersChanged();
+  static bool Function(SyncEngine) _moveAway(MovingNote note, String letter) =>
+      (engine) => engine.replica.moveAway(note.path, note.hash, letter);
+  static void _scrub(SyncEngine engine) => engine.replica.scrub();
+
+  @override
+  Future<void> lettersChanged() => _service._call(_changed);
+  @override
+  Future<bool> moveAway(MovingNote note, String letter) =>
+      _service._call(_moveAway(note, letter));
+  @override
+  Future<void> movedAway() => _service._call(_scrub);
 
   @override
   SyncState? state;

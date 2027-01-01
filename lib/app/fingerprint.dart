@@ -8,7 +8,6 @@ import '../vault/key_file.dart';
 import '../vault/note_file.dart';
 import '../vault/vault.dart' show VaultException;
 import 'device.dart' as device;
-import 'settings.dart';
 
 /// Opens encrypted notes with a fingerprint, on phones.
 ///
@@ -16,9 +15,12 @@ import 'settings.dart';
 /// key that it only uses for an accepted fingerprint. The passphrase is never kept,
 /// and it always works too, so losing any of this loses no note.
 class Fingerprint {
-  Fingerprint(this._settings, {this.now = DateTime.now});
+  Fingerprint(this._place, {this.name = 'notes', this.now = DateTime.now});
 
-  final Settings _settings;
+  final File Function() _place;
+
+  /// Of the key that the phone keeps. Different notes have different ones.
+  final String name;
   final DateTime Function() now;
 
   /// After this long the passphrase is needed again, so that nobody forgets it.
@@ -27,7 +29,7 @@ class Fingerprint {
   /// Read anew each time: the folder of the notes can change.
   ({Uint8List kept, String file, DateTime typed})? get _saved {
     try {
-      final values = jsonDecode(_settings.fingerprintFile.readAsStringSync());
+      final values = jsonDecode(_place().readAsStringSync());
       if (values
           case {'kept': final String kept, 'file': final String file, 'typed': final int typed}) {
         return (
@@ -45,9 +47,9 @@ class Fingerprint {
   }
 
   void _save(Uint8List kept, String file) {
-    _settings.data.createSync(recursive: true);
+    _place().parent.createSync(recursive: true);
     writeAtomically(
-      _settings.fingerprintFile,
+      _place(),
       utf8.encode(jsonEncode({
         'kept': base64Encode(kept),
         'file': file,
@@ -73,7 +75,7 @@ class Fingerprint {
   /// Asks for a finger and keeps [key].
   Future<void> turnOn(KeptKey key) async {
     try {
-      _save(await device.keepBehindFingerprint(key.bytes), key.file);
+      _save(await device.keepBehindFingerprint(name, key.bytes), key.file);
     } on PlatformException catch (e) {
       throw VaultException(switch (e.code) {
         'cancelled' => 'No fingerprint was given, so nothing was changed.',
@@ -89,11 +91,11 @@ class Fingerprint {
 
   Future<void> turnOff() async {
     try {
-      if (_settings.fingerprintFile.existsSync()) _settings.fingerprintFile.deleteSync();
+      if (_place().existsSync()) _place().deleteSync();
     } on FileSystemException {
       // Without the key of the phone it opens nothing.
     }
-    await device.forgetFingerprintKey();
+    await device.forgetFingerprintKey(name);
   }
 
   /// Asks for a finger. Null if the owner took the question away. Throws a
@@ -102,7 +104,7 @@ class Fingerprint {
     final saved = _saved;
     if (saved == null) return null;
     try {
-      return KeptKey(await device.openWithFingerprint(saved.kept), saved.file);
+      return KeptKey(await device.openWithFingerprint(name, saved.kept), saved.file);
     } on PlatformException catch (e) {
       switch (e.code) {
         case 'cancelled':
@@ -120,6 +122,15 @@ class Fingerprint {
       }
     }
   }
+
+  /// Why the fingerprint cannot open the notes now, if it is on.
+  String? get hint => clockWentBack
+      ? 'The clock of this phone was set back. Type your passphrase once, and the '
+          'fingerprint works again.'
+      : isDue
+          ? 'You have not typed your passphrase for two weeks. Type it once, and the '
+              'fingerprint works again.'
+          : null;
 
   /// The passphrase was typed and was right. [file] is the key file it opened.
   void typed(String? file) {

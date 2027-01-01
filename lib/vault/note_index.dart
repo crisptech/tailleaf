@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'note_file.dart';
@@ -60,6 +61,9 @@ Database openDatabase(File file, String? key) {
   return db;
 }
 
+/// Writes [db] anew, so that nothing is left in it of what was removed.
+void scrubDatabase(Database db) => db.execute('VACUUM; PRAGMA wal_checkpoint(TRUNCATE);');
+
 /// A copy of the notes' text that makes listing and searching fast.
 ///
 /// It is never the only copy of anything: deleting the file only costs the time
@@ -84,8 +88,11 @@ class NoteIndex {
     }
   }
 
-  /// The same as [_withoutPictures], with the table of pictures.
-  static const _version = 4;
+  /// The same as [_withBars], with excerpts that show tables without their `|`.
+  static const _version = 5;
+
+  /// 0.8.0. The same as [_withoutPictures], with the table of pictures.
+  static const _withBars = 4;
 
   /// 0.7.0 and before. They start over with any other version, so after them the
   /// pictures have to be looked up again.
@@ -112,7 +119,7 @@ class NoteIndex {
   static Database _prepare(Database db) {
     try {
       db.execute('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
-      if (db.userVersion != _version && db.userVersion != _withoutPictures) {
+      if (!const [_version, _withBars, _withoutPictures].contains(db.userVersion)) {
         db.execute('''
           DROP TABLE IF EXISTS notes;
           DROP TABLE IF EXISTS text;
@@ -138,6 +145,7 @@ class NoteIndex {
           '(path TEXT PRIMARY KEY, origin TEXT NOT NULL, at INTEGER NOT NULL)');
       db.execute('CREATE TABLE IF NOT EXISTS memo (name TEXT PRIMARY KEY, value TEXT)');
       _preparePictures(db);
+      _prepareExcerpts(db);
       return db;
     } on SqliteException {
       db.close();
@@ -147,7 +155,7 @@ class NoteIndex {
 
   /// Which note shows which picture.
   static void _preparePictures(Database db) {
-    if (db.userVersion == _version) return;
+    if (db.userVersion != _withoutPictures) return;
     db.execute('BEGIN');
     try {
       db.execute('DROP TABLE IF EXISTS pictures');
@@ -159,6 +167,26 @@ class NoteIndex {
         for (final name in PictureName.all(row['body'] as String)) {
           db.execute('INSERT INTO pictures VALUES (?, ?)', [row['rowid'], name]);
         }
+      }
+      db.execute('PRAGMA user_version = $_withBars');
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  /// Writes the excerpts with a `|` again, from the text that is here already.
+  static void _prepareExcerpts(Database db) {
+    if (db.userVersion == _version) return;
+    db.execute('BEGIN');
+    try {
+      for (final row in db.select('SELECT n.id, n.path, t.body FROM notes n '
+          "JOIN text t ON t.rowid = n.id WHERE n.snippet LIKE '%|%' OR n.title LIKE '%|%'")) {
+        final (:title, :snippet) = describe(
+            row['body'] as String, p.posix.basenameWithoutExtension(row['path'] as String));
+        db.execute('UPDATE notes SET title = ?, snippet = ? WHERE id = ?',
+            [title, snippet, row['id']]);
       }
       db.execute('PRAGMA user_version = $_version');
       db.execute('COMMIT');
@@ -177,6 +205,16 @@ class NoteIndex {
                 [path]))
           row['name'] as String,
       };
+
+  /// Whether any note shows the picture called [name].
+  bool shows(PictureName name) =>
+      _db.select('SELECT 1 FROM pictures WHERE name = ? LIMIT 1', [name.path]).isNotEmpty;
+
+  /// Nothing that was removed can be found in the file after this.
+  void scrub() {
+    _db.execute("INSERT INTO text (text) VALUES ('optimize')");
+    scrubDatabase(_db);
+  }
 
   /// Statements go first: one left open would keep the file locked.
   void close() {

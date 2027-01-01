@@ -159,6 +159,35 @@ class Replica {
     return hashBytes(bytes) == version.hash ? bytes : null;
   }
 
+  /// The note at [path] is in a private folder now: [letter] says where. It goes away
+  /// here without a trace, and on the other devices once they have the letter. False if
+  /// it was changed since [hash], and then it stays.
+  bool moveAway(String path, String hash, String letter) {
+    vault.look(path);
+    scan();
+    final v = book.at(path);
+    if (v == null || v.hash != hash) return false;
+    // Everybody knows first. If the app is stopped now, the file counts as a new note:
+    // there are two of it, and none is lost.
+    _store(v.change(path: '>$letter', hash: '', clock: v.clock.next(book.me)));
+    diskStep();
+    vault.purge(path);
+    vault.touched.clear();
+    _dirty = true;
+    return true;
+  }
+
+  /// Something was removed that must not be found any more.
+  late bool _dirty = vault.needsScrub;
+
+  /// Takes what was moved away out of the databases for good, if there is anything.
+  void scrub() {
+    if (!_dirty) return;
+    vault.scrub();
+    book.scrub();
+    _dirty = false;
+  }
+
   // ------------------------------------------------------------ comparing
 
   static const parts = 256;
@@ -258,7 +287,12 @@ class Replica {
     }
     if (remote.clock.covers(local.clock) && local.clock != remote.clock) {
       if (!remote.deleted) return _place(local, remote, bytes!, device, from: device.id);
-      vault.delete(local.path);
+      if (remote.letter == null) {
+        vault.delete(local.path);
+      } else {
+        vault.purge(local.path);
+        _dirty = true;
+      }
       return _store(remote, from: device.id);
     }
     if (!joins) return;

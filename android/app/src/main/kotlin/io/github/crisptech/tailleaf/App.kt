@@ -2,8 +2,10 @@ package io.github.crisptech.tailleaf
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -39,6 +41,15 @@ object App {
         channel = MethodChannel(it.dartExecutor.binaryMessenger, "tailleaf/device").apply {
             setMethodCallHandler { call, result -> answer(context.applicationContext, call, result) }
         }
+        // Only the system sends this one, so nobody else can.
+        context.applicationContext.registerReceiver(
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (lockable) channel!!.invokeMethod("screenOff", null)
+                }
+            },
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+        )
     }
 
     /** Lets the app sync once, and starts it without a screen if it does not run. */
@@ -92,12 +103,12 @@ object App {
             "pickPictures" -> screen?.let { Pictures.ask(it) { chosen -> result.success(chosen) } }
                 ?: result.success(null)
             "fingerprint" -> result.success(Fingerprint.isReady(context))
-            "fingerprintKeep" -> screen?.let { Fingerprint.keep(it, call.arguments as ByteArray, answer(result)) }
+            "fingerprintKeep" -> screen?.let { Fingerprint.keep(it, name(call), bytes(call), answer(result)) }
                 ?: result.error(Fingerprint.FAILED, null, null)
-            "fingerprintOpen" -> screen?.let { Fingerprint.open(it, call.arguments as ByteArray, answer(result)) }
+            "fingerprintOpen" -> screen?.let { Fingerprint.open(it, name(call), bytes(call), answer(result)) }
                 ?: result.error(Fingerprint.FAILED, null, null)
             "fingerprintForget" -> {
-                Fingerprint.forget()
+                Fingerprint.forget(call.arguments as String)
                 result.success(null)
             }
             "fingerprintCancel" -> {
@@ -107,6 +118,10 @@ object App {
             else -> result.notImplemented()
         }
     }
+
+    private fun name(call: MethodCall) = (call.arguments as List<*>)[0] as String
+
+    private fun bytes(call: MethodCall) = (call.arguments as List<*>)[1] as ByteArray
 
     private fun answer(result: MethodChannel.Result) = Fingerprint.Answer { bytes, why ->
         if (bytes != null) result.success(bytes) else result.error(why ?: Fingerprint.FAILED, null, null)

@@ -19,6 +19,7 @@ import 'encryption.dart';
 import 'fingerprint.dart';
 import 'home_screen.dart';
 import 'notes_model.dart';
+import 'private.dart';
 import 'settings.dart';
 import 'settings_dialog.dart';
 import 'sync_dialog.dart';
@@ -41,6 +42,7 @@ Future<NoteStore> _openFolder(Settings settings, String? secret, KeptKey? key) a
         name: await device.name(),
         mobile: device.isMobile,
         asleep: _startsHidden,
+        boxes: settings.boxes,
         address: device.testAddress,
         shownAddress: device.testShownAddress,
         update: UpdateSetup(
@@ -68,8 +70,11 @@ class TailleafApp extends StatefulWidget {
     this.openStore = _openFolder,
     this.encryption = const Encryption(),
     this.install = device.install,
+    this.privateAccess = const PrivateAccess(),
     this.onReady,
   });
+
+  final PrivateAccess privateAccess;
 
   final Settings settings;
   final OpenStore openStore;
@@ -98,7 +103,13 @@ class _TailleafAppState extends State<TailleafApp> {
   /// The notes are encrypted and wait for the passphrase.
   bool _locked = false;
 
-  late final _fingerprint = Fingerprint(widget.settings);
+  late final _fingerprint = Fingerprint(() => widget.settings.fingerprintFile);
+
+  late final _private = PrivateNotes(
+    widget.settings,
+    widget.privateAccess,
+    onClose: () => _navigator.currentState?.popUntil((route) => route.isFirst),
+  );
 
   /// The owner locked them just now, so nothing asks for a fingerprint by itself.
   bool _lockedByHand = false;
@@ -139,10 +150,12 @@ class _TailleafAppState extends State<TailleafApp> {
       onInactive: () {
         _noAnswer?.cancel();
         _model?.save();
+        _private.model?.save();
       },
       onResume: _resume,
       onPause: () async {
         _inFront = false;
+        if (device.isMobile) _private.left();
         if (device.isMobile && (_model?.isSealed ?? false)) {
           _left = DateTime.now();
           _away = Timer(_awayTime, _lock);
@@ -156,18 +169,32 @@ class _TailleafAppState extends State<TailleafApp> {
       onQuit: _quit,
       onNewNote: _newNote,
       onHidden: () {
+        _private.close();
         _tray.closed();
         _auto.hidden();
       },
       onShown: _auto.shown,
       onReplaced: () => _replaced = true,
-      onLock: _lock,
+      onLock: () async {
+        await _private.close();
+        await _lock();
+      },
+      onScreenOff: _private.close,
       onSync: _syncHidden,
       onStopSync: () => _model?.sync?.stopOnce(),
     );
     _settings.addListener(_planSync);
+    _private.addListener(_privateChanged);
     _opening = _start();
   }
+
+  void _privateChanged() {
+    setState(() {});
+    _tellLockable();
+  }
+
+  void _tellLockable() =>
+      device.setLockable(_private.isShown || !_locked && (_model?.isSealed ?? false));
 
   /// Completes when the notes are open or locked.
   late Future<void> _opening;
@@ -215,6 +242,7 @@ class _TailleafAppState extends State<TailleafApp> {
     // A phone may have stopped the app meanwhile, and its timer with it.
     if (_isAway) _lock();
     _left = null;
+    _private.back();
     _model?.sync?.wake();
     _noAnswer?.cancel();
     if (_installing != null) {
@@ -241,6 +269,7 @@ class _TailleafAppState extends State<TailleafApp> {
     _tray.dispose();
     _auto.dispose();
     _newNotes.dispose();
+    _private.dispose();
     _model?.dispose();
     super.dispose();
   }
@@ -283,7 +312,8 @@ class _TailleafAppState extends State<TailleafApp> {
         _locked = false;
         _lockedByHand = false;
       });
-      device.setLockable(model.isSealed);
+      _tellLockable();
+      _private.follow(model);
       unawaited(_syncStates?.cancel());
       _syncStates = model.sync?.states.listen((_) => _planSync());
       await model.start(lastOpen: last);
@@ -313,7 +343,7 @@ class _TailleafAppState extends State<TailleafApp> {
       _locked = true;
       _problem = null;
     });
-    device.setLockable(false);
+    _tellLockable();
     _planSync();
     _tray.follow(null, locked: true);
     _auto.follow(null);
@@ -358,8 +388,9 @@ class _TailleafAppState extends State<TailleafApp> {
   Future<bool> _closeNotes() async {
     final old = _model;
     if (old == null) return true;
-    if (!await old.closeNote()) return false;
+    if (!await _private.close() || !await old.closeNote()) return false;
     if (!mounted || _model != old) return false;
+    _private.follow(null);
     setState(() => _model = null);
     // The screen still uses it until the next frame.
     old.dispose();
@@ -436,7 +467,7 @@ class _TailleafAppState extends State<TailleafApp> {
 
   /// Whether the app may end now.
   Future<bool> _quit() async {
-    final model = _model;
+    final model = await _private.close() ? _model : _private.model;
     if (model == null || await model.closeNote()) {
       await _updateAtExit();
       return true;
@@ -503,6 +534,9 @@ class _TailleafAppState extends State<TailleafApp> {
 
   Future<String?> _install(String file, device.AfterInstall after) async {
     final model = _model;
+    if (!device.isMobile && !await _private.close()) {
+      return 'Your last changes are not saved, so nothing was installed.';
+    }
     // On a phone the note stays open, in case the owner says no.
     final saved =
         model == null || await (device.isMobile ? model.save() : model.closeNote());
@@ -537,6 +571,10 @@ class _TailleafAppState extends State<TailleafApp> {
             Navigator.of(context).pop();
             _openEncryption(step);
           },
+          onPrivate: () {
+            Navigator.of(context).pop();
+            _openPrivate(PrivateStep.make);
+          },
           onFolder: (folder) {
             Navigator.of(context).pop();
             _useFolder(folder);
@@ -550,6 +588,101 @@ class _TailleafAppState extends State<TailleafApp> {
           },
         ),
       );
+
+  Future<void> _openPrivate(PrivateStep step) async {
+    _asking = true;
+    await showDialog<void>(
+      context: _navigator.currentContext!,
+      barrierDismissible: false,
+      builder: (context) => PrivateDialog(
+        step: step,
+        onRun: (secret, passphrase, word) async {
+          _private.hold();
+          try {
+            switch (step) {
+              case PrivateStep.make:
+                return await _private.make(word, passphrase);
+              case PrivateStep.change:
+                return await _private.change(secret, passphrase, word);
+              case PrivateStep.fingerprint:
+                await _private.useFingerprint(secret);
+                return null;
+            }
+          } catch (_) {
+            _private.release();
+            rethrow;
+          }
+        },
+      ),
+    );
+    _asking = false;
+    _private.release();
+  }
+
+  void _openPrivateSettings() => showDialog<void>(
+        context: _navigator.currentContext!,
+        builder: (context) => PrivateSettings(
+          notes: _private,
+          onStep: (step) {
+            Navigator.of(context).pop();
+            _openPrivate(step);
+          },
+          onDeleted: () {
+            Navigator.of(context).pop();
+            showDialog<void>(
+              context: _navigator.currentContext!,
+              builder: (context) => TrashDialog(model: _private.model!),
+            );
+          },
+        ),
+      );
+
+  Future<void> _openMove() => showDialog<void>(
+        context: _navigator.currentContext!,
+        barrierDismissible: false,
+        builder: (context) => MoveDialog(
+          notes: _model!.notes,
+          onMove: (paths, onProgress) => _private.keepOpen(() async {
+            final problem = await _model!.moveTo(
+              _private.store!,
+              paths,
+              // Its name says something about it.
+              onMoved: (path) {
+                if (_settings.lastNote == path) _settings.lastNote = null;
+              },
+              onProgress: onProgress,
+            );
+            await _private.model!.reload();
+            return problem;
+          }),
+        ),
+      );
+
+  Widget _privateScreen() {
+    final model = _private.model;
+    if (model == null) {
+      final fingerprint = _private.fingerprint;
+      return LockScreen(
+        key: const ValueKey('private'),
+        title: 'Private notes',
+        label: 'PIN or passphrase',
+        onUnlock: _private.unlock,
+        onFingerprint:
+            fingerprint.isOn && !fingerprint.isDue ? _private.unlockWithFingerprint : null,
+        asksFirst: true,
+        hint: fingerprint.hint,
+        onBack: _private.close,
+      );
+    }
+    return HomeScreen(
+      key: ObjectKey(model),
+      model: model,
+      onSettings: _openPrivateSettings,
+      onLock: _private.close,
+      onMove: _openMove,
+      newNote: _newNotes,
+    );
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -568,10 +701,11 @@ class _TailleafAppState extends State<TailleafApp> {
             // A picture shown large needs light icons above it, in both themes.
             return AnnotatedRegion<SystemUiOverlayStyle>(
               value: dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
-              child: child!,
+              child: WatchUse(onUse: _private.touched, child: child!),
             );
           },
           home: switch ((_covered ? null : _model, _problem)) {
+            (_?, _) when _private.isShown => _privateScreen(),
             (final model?, _) => HomeScreen(
                 key: ObjectKey(model),
                 model: model,
@@ -580,6 +714,7 @@ class _TailleafAppState extends State<TailleafApp> {
                 onLock: model.isSealed ? () => _lock(byHand: true) : null,
                 onUpdate: _update,
                 newNote: _newNotes,
+                onSearch: (text) => _private.look(text, model),
               ),
             (_, final problem?) => _Problem(
                 message: problem,
@@ -591,13 +726,7 @@ class _TailleafAppState extends State<TailleafApp> {
                 onFingerprint:
                     _fingerprint.isOn && !_fingerprint.isDue ? _unlockWithFingerprint : null,
                 asksFirst: !_lockedByHand,
-                hint: _fingerprint.clockWentBack
-                    ? 'The clock of this phone was set back. Type your passphrase once, and the '
-                        'fingerprint works again.'
-                    : _fingerprint.isDue
-                    ? 'You have not typed your passphrase for two weeks. Type it once, and the '
-                        'fingerprint works again.'
-                    : null,
+                hint: _fingerprint.hint,
                 onChooseFolder: device.isMobile
                     ? null
                     : () => chooseFolder(_settings.folder, _useFolder),

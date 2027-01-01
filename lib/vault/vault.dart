@@ -63,6 +63,25 @@ class VaultException implements Exception {
   String toString() => message;
 }
 
+/// A note on its way into a private folder.
+class MovingNote {
+  const MovingNote({
+    required this.path,
+    required this.bytes,
+    required this.hash,
+    required this.modified,
+    required this.pictures,
+  });
+
+  final String path;
+  final Uint8List bytes;
+  final String hash;
+  final int modified;
+
+  /// By their names in the note.
+  final Map<String, Uint8List> pictures;
+}
+
 /// A folder of notes: Markdown files, or encrypted ones if there are [keys].
 ///
 /// All calls block, so the app uses this from another isolate through
@@ -422,7 +441,82 @@ class Vault {
           if (PictureName.parse(name) case final picture? when !pictures.has(picture)) picture,
       ];
 
+  /// The pictures that the note at [path] shows.
+  List<PictureName> picturesOf(String path) =>
+      [for (final name in _index.pictures(path)) ?PictureName.parse(name)];
+
+  // ------------------------------------------------------------------ moving
+
+  /// The note at [path] with the pictures it shows. Those that are not here are left
+  /// out, and the note then has to stay.
+  MovingNote take(String path) {
+    final Uint8List bytes;
+    try {
+      look(path);
+      bytes = files.read(path);
+    } on FileSystemException catch (e) {
+      throw VaultException('It could not be read: ${e.osError?.message ?? e.message}');
+    }
+    final pictures = <String, Uint8List>{};
+    for (final name in picturesOf(path)) {
+      final bytes = this.pictures.read(name);
+      if (bytes == null) {
+        throw const VaultException('A picture of this note is not on this device yet.');
+      }
+      pictures[name.path] = bytes;
+    }
+    return MovingNote(
+      path: path,
+      bytes: bytes,
+      hash: hashBytes(bytes),
+      modified: modifiedOf(path) ?? DateTime.now().millisecondsSinceEpoch,
+      pictures: pictures,
+    );
+  }
+
+  /// Removes a note for good, without a copy in the trash, because it is somewhere else
+  /// now. Its pictures go as well, unless another note shows them. Call [scrub] later.
+  void purge(String path) {
+    final only = picturesOf(path).toSet();
+    _index.setMemo('scrub', 'yes');
+    files.remove(path);
+    if (lastNote == path) lastNote = null;
+    _forget(path);
+    writers.remove(path);
+    moved.removeWhere((from, to) => from == path || to == path);
+    only.removeWhere((name) => _index.shows(name));
+    if (only.isEmpty) return;
+    for (final (deleted, _) in files.trash()) {
+      try {
+        final text = NoteText.decode(files.read(deleted)).text;
+        only.removeAll({for (final name in PictureName.all(text)) ?PictureName.parse(name)});
+      } on FormatException {
+        // Not text, so it shows nothing.
+      } on FileSystemException {
+        // Nobody can tell what it shows, so the pictures stay.
+        return;
+      }
+    }
+    for (final name in only) {
+      files.remove(name.path);
+    }
+  }
+
+  /// A database keeps what was removed from it until it needs the room. This writes it
+  /// anew, without what was in [purge]d notes.
+  void scrub() {
+    _index
+      ..setMemo('scrub', null)
+      ..scrub();
+  }
+
+  /// Whether something was [purge]d since the last [scrub], even before a restart.
+  bool get needsScrub => _index.memo('scrub') != null;
+
   // -------------------------------------------------------------------- sync
+
+  /// Whether there is a note at [path], whatever the capitals.
+  bool has(String path) => _index.has(path) || exists(path);
 
   /// The hash of every known note, by path.
   Map<String, String> hashes() => _index.hashes();

@@ -3,7 +3,23 @@ import 'dart:typed_data';
 import '../vault/picture_name.dart';
 
 /// What a whole line is.
-enum LineKind { text, heading, quote, bullet, ordered, task, rule, fence, code, picture }
+enum LineKind {
+  text,
+  heading,
+  quote,
+  bullet,
+  ordered,
+  task,
+  rule,
+  fence,
+  code,
+  picture,
+
+  /// The first line of a table, the `|---|` below it, and the lines after that.
+  tableHead,
+  tableRule,
+  tableRow,
+}
 
 /// What a stretch of text inside a line is. Combined as bit flags.
 abstract final class Mark {
@@ -53,6 +69,29 @@ class MarkPair {
       MarkPair(start + by, openEnd + by, closeStart + by, end + by, flags);
 }
 
+/// How a column of a table is written.
+enum CellAlign { none, left, center, right }
+
+/// One cell of a table, in places of its line.
+class Cell {
+  const Cell(this.from, this.start, this.end, this.to);
+
+  /// Between the two `|`.
+  final int from;
+  final int to;
+
+  /// Without the spaces around the text. They are the same in an empty cell.
+  final int start;
+  final int end;
+
+  /// With a space that someone typed behind the text and may go on after. The last
+  /// one before the `|` is only there for looks.
+  int get open => end + 1 < to && end > start ? end + 1 : end;
+
+  @override
+  String toString() => 'Cell($from, $start, $end, $to)';
+}
+
 class ParsedLine {
   const ParsedLine(
     this.kind,
@@ -64,6 +103,10 @@ class ParsedLine {
     this.indent = 0,
     this.pairs = const [],
     this.picture,
+    this.hasBar = false,
+    this.aligns,
+    this.cells = const [],
+    this.context,
   });
 
   final LineKind kind;
@@ -91,6 +134,21 @@ class ParsedLine {
 
   /// The picture that is this whole line.
   final PictureName? picture;
+
+  /// It is plain text with a `|`, so it may be a line of a table.
+  final bool hasBar;
+
+  /// One for each column: of a line that looks like the `|---|` of a table, and of
+  /// every line of a table.
+  final List<CellAlign>? aligns;
+
+  /// Only for the lines of a table that hold text.
+  final List<Cell> cells;
+
+  /// What the lines around a line of a table make of it. Null outside of tables.
+  final String? context;
+
+  bool get isTable => context != null;
 }
 
 final _fence = RegExp(r' {0,3}(`{3,}|~{3,})');
@@ -171,6 +229,7 @@ ParsedLine parseLine(String line, [String? fence]) {
     prefix = match!.end;
   }
 
+  final hasBar = kind == LineKind.text && line.contains('|');
   final flags = Uint8List(line.length)..fillRange(0, prefix, Mark.marker);
   final inline = _Inline(line, flags)..scan(prefix, line.length, 0);
   var columns = 0;
@@ -185,7 +244,135 @@ ParsedLine parseLine(String line, [String? fence]) {
     prefix: prefix,
     indent: columns ~/ 2,
     pairs: inline.pairs..sort((a, b) => a.start.compareTo(b.start)),
+    hasBar: hasBar,
+    aligns: hasBar ? _alignsOf(line) : null,
   );
+}
+
+// ------------------------------------------------------------------- tables
+
+final _tableRule = RegExp(r' {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$');
+
+List<CellAlign>? _alignsOf(String line) {
+  if (_tableRule.matchAsPrefix(line) == null) return null;
+  return [
+    for (final cell in tableCells(line))
+      switch ((line[cell.start] == ':', line[cell.end - 1] == ':')) {
+        (true, true) => CellAlign.center,
+        (true, false) => CellAlign.left,
+        (false, true) => CellAlign.right,
+        _ => CellAlign.none,
+      },
+  ];
+}
+
+/// The cells of a line with at least one `|`.
+List<Cell> tableCells(String line) {
+  var start = 0, stop = line.length;
+  while (start < stop && _Inline._isSpace(line.codeUnitAt(start))) {
+    start++;
+  }
+  while (stop > start && _Inline._isSpace(line.codeUnitAt(stop - 1))) {
+    stop--;
+  }
+  final cells = <Cell>[];
+  var from = start < stop && line.codeUnitAt(start) == 0x7C ? start + 1 : 0;
+  void add(int to) {
+    var a = from, b = to;
+    while (a < b && _Inline._isSpace(line.codeUnitAt(a))) {
+      a++;
+    }
+    while (b > a && _Inline._isSpace(line.codeUnitAt(b - 1))) {
+      b--;
+    }
+    if (a == b) a = b = from < to ? from + 1 : from;
+    cells.add(Cell(from, a, b, to));
+  }
+
+  for (var i = from; i < stop; i++) {
+    final c = line.codeUnitAt(i);
+    if (c == 0x5C) {
+      i++;
+    } else if (c == 0x7C) {
+      add(i);
+      from = i + 1;
+    }
+  }
+  // Nothing but spaces behind the last one is not another cell.
+  if (from < stop || cells.isEmpty) add(line.length);
+  return cells;
+}
+
+const _letters = {
+  CellAlign.none: 'n',
+  CellAlign.left: 'l',
+  CellAlign.center: 'c',
+  CellAlign.right: 'r',
+};
+
+/// What [ParsedLine.context] is for a [kind] of line in a table with these columns.
+String _contextOf(LineKind kind, List<CellAlign> aligns) =>
+    '|${kind.name} ${aligns.map((a) => _letters[a]).join()}';
+
+/// A line of text as [kind] of line in a table with these columns.
+ParsedLine parseTableLine(String line, LineKind kind, List<CellAlign> aligns,
+    [String? context]) {
+  context ??= _contextOf(kind, aligns);
+  if (kind == LineKind.tableRule) {
+    return ParsedLine(kind, _whole(line, Mark.marker),
+        hasBar: true, aligns: aligns, context: context);
+  }
+  final cells = tableCells(line);
+  final flags = Uint8List(line.length)..fillRange(0, line.length, Mark.marker);
+  final inline = _Inline(line, flags);
+  for (final cell in cells) {
+    inline.scan(cell.start, cell.end, 0);
+  }
+  return ParsedLine(
+    kind,
+    _collect(flags),
+    pairs: inline.pairs..sort((a, b) => a.start.compareTo(b.start)),
+    hasBar: true,
+    aligns: aligns,
+    cells: cells,
+    context: context,
+  );
+}
+
+/// The text of one cell, which is never anything but text with inline marks.
+ParsedLine parseCell(String text) {
+  final inline = _Inline(text, Uint8List(text.length))..scan(0, text.length, 0);
+  return ParsedLine(
+    LineKind.text,
+    _collect(inline.flags),
+    pairs: inline.pairs..sort((a, b) => a.start.compareTo(b.start)),
+  );
+}
+
+/// Turns the lines of [parsed] that are tables into such lines. Each was parsed on
+/// its own before, because only the lines around it make it part of a table.
+///
+/// [parse] does what [parseTableLine] does with the line at an index. The line at
+/// [draft] is still being written and is not the `|---|` of a table yet.
+void findTables(
+  List<ParsedLine> parsed,
+  ParsedLine Function(int line, LineKind kind, List<CellAlign> aligns, String context) parse, {
+  int? draft,
+}) {
+  for (var i = 1; i < parsed.length; i++) {
+    final aligns = parsed[i].aligns;
+    if (aligns == null || i == draft || !parsed[i - 1].hasBar) continue;
+    final head = parse(
+        i - 1, LineKind.tableHead, aligns, _contextOf(LineKind.tableHead, aligns));
+    if (head.cells.length != aligns.length) continue;
+    parsed[i - 1] = head;
+    parsed[i] = parse(
+        i, LineKind.tableRule, aligns, _contextOf(LineKind.tableRule, aligns));
+    final context = _contextOf(LineKind.tableRow, aligns);
+    for (i++; i < parsed.length && parsed[i].hasBar; i++) {
+      parsed[i] = parse(i, LineKind.tableRow, aligns, context);
+    }
+  }
 }
 
 List<MarkRun> _whole(String line, int flags) =>

@@ -86,30 +86,40 @@ class KeyFile {
 
   static const shortest = 8;
 
+  /// Of a passphrase that is only digits, where that is allowed.
+  static const shortestPin = 6;
+
   /// Null if [file] is missing or damaged.
   static KeyFile? read(File file) {
     try {
-      final values = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-      if (values case {
-            'tailleaf': 1,
-            'memory': final int memory,
-            'rounds': final int rounds,
-            'salt': String _,
-            'passphrase': String _,
-            'recovery': String _,
-          }
-          when memory <= _mostMemory && rounds <= _mostRounds) {
-        return KeyFile._(values);
-      }
+      return from(jsonDecode(file.readAsStringSync()));
     } on FileSystemException {
-      // Handled below.
+      return null;
     } on FormatException {
-      // Handled below.
-    } on TypeError {
-      // Handled below.
+      return null;
     }
-    return null;
   }
+
+  /// The same for what was in such a file.
+  static KeyFile? from(Object? values) => switch (values) {
+        {
+          'tailleaf': 1,
+          'memory': final int memory,
+          'rounds': final int rounds,
+          'salt': String _,
+          'passphrase': String _,
+          'recovery': String _,
+        }
+            when memory <= _mostMemory && rounds <= _mostRounds =>
+          KeyFile._((values as Map).cast<String, Object?>()),
+        _ => null,
+      };
+
+  Object? operator [](String name) => _values[name];
+  Map<String, Object?> toJson() => {..._values};
+
+  /// With more in it. Older versions keep what they do not know.
+  KeyFile adding(Map<String, Object?> more) => KeyFile._({..._values, ...more});
 
   void write(File file) {
     file.parent.createSync(recursive: true);
@@ -149,11 +159,22 @@ class KeyFile {
     return data;
   }
 
-  /// Locks [data] with [passphrase] and with a new recovery key.
-  static (KeyFile, String recovery) lock(SodiumSumo sodium, SecureKey data, String passphrase) {
-    if (passphrase.length < shortest) {
-      throw const VaultException('The passphrase needs at least $shortest characters.');
+  /// What is wrong with a new [passphrase], or null.
+  static String? problemWith(String passphrase, {bool pin = false}) {
+    if (pin && RegExp(r'^\d+$').hasMatch(passphrase)) {
+      return passphrase.length < shortestPin ? 'A PIN needs at least $shortestPin digits.' : null;
     }
+    return passphrase.length < shortest
+        ? 'The passphrase needs at least $shortest characters.'
+        : null;
+  }
+
+  /// Locks [data] with [passphrase] and with a new recovery key. With [pin] a few
+  /// digits are enough. [memory] is for a key that other devices open as well.
+  static (KeyFile, String recovery) lock(SodiumSumo sodium, SecureKey data, String passphrase,
+      {bool pin = false, int? memory}) {
+    memory ??= KeyFile.memory;
+    if (problemWith(passphrase, pin: pin) case final problem?) throw VaultException(problem);
     final letters = [
       for (final byte in sodium.randombytes.buf(_recoveryLength)) _letters[byte & 31],
     ].join();

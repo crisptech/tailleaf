@@ -150,6 +150,10 @@ class Settings extends ChangeNotifier {
   /// The key of encrypted notes, which only a fingerprint opens.
   File get fingerprintFile => File(p.join(data.path, 'fingerprint-$_folderId.json'));
 
+  /// Where private folders are, whether there are any or not. They belong to the device,
+  /// not to one notes folder.
+  String get boxes => p.join(data.path, 'boxes');
+
   String get _folderId =>
       sha256.convert(utf8.encode(p.canonicalize(folder))).toString().substring(0, 12);
 

@@ -34,13 +34,18 @@ final _flutterField = (Platform.environment['TAILLEAF_BENCH_EDITOR'] ??
 final _pictures = int.parse(Platform.environment['TAILLEAF_BENCH_PICTURES'] ??
     const String.fromEnvironment('PICTURES', defaultValue: '0'));
 
+/// Fills the note with tables instead: one of 200 rows and 5 columns, then small ones.
+final _tables = (Platform.environment['TAILLEAF_BENCH_TABLES'] ??
+        const String.fromEnvironment('TABLES')) ==
+    'yes';
+
 /// Each phase stops at this many frames or this much time, whichever is first.
 const _keys = 200;
 const _budget = Duration(seconds: 12);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  var text = generateNote(bytes: _bytes);
+  var text = _tables ? _tableNote(_bytes) : generateNote(bytes: _bytes);
   final files = <String, Uint8List>{};
   for (var i = 0; i < _pictures; i++) {
     final name = PictureName.make('$i'.padLeft(32, '0'), 1600, 1200, 'png')!;
@@ -50,6 +55,31 @@ Future<void> main() async {
     text = text.replaceRange(at, at, '${name.markdown}\n');
   }
   runApp(_Bench(text, files));
+}
+
+String _tableNote(int bytes) {
+  final random = Random(7);
+  final words = generateNote(bytes: 4000).split(RegExp(r'[^A-Za-z]+')).where((w) => w.isNotEmpty).toList();
+  String some(int most) =>
+      [for (var i = 0; i <= random.nextInt(most); i++) words[random.nextInt(words.length)]].join(' ');
+  final out = StringBuffer();
+  void table(int rows, int columns) {
+    String row(String Function() cell) => '| ${[for (var i = 0; i < columns; i++) cell()].join(' | ')} |\n';
+    out
+      ..write(row(() => some(2)))
+      ..write(row(() => '---'));
+    for (var i = 0; i < rows; i++) {
+      // Every tenth row has a cell that wraps.
+      out.write(row(() => some(i % 10 == 0 ? 12 : 3)));
+    }
+    out.write('\n${some(20)}\n\n');
+  }
+
+  table(200, 5);
+  while (out.length < bytes) {
+    table(3 + random.nextInt(8), 2 + random.nextInt(3));
+  }
+  return out.toString();
 }
 
 /// Something with as much detail as a photo.
@@ -99,8 +129,15 @@ class _BenchState extends State<_Bench> {
         _timings[t.frameNumber] = t;
       }
     });
-    SchedulerBinding.instance.addPostFrameCallback((_) => _run());
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _opening = _clock.elapsedMicroseconds / 1000;
+      _run();
+    });
   }
+
+  /// How long it took from the start to the first frame with the note, in ms.
+  double _opening = 0;
+  final _clock = Stopwatch()..start();
 
   /// Runs [change], waits for the frame that shows it and returns its number.
   Future<int> _frameAfter(VoidCallback change) {
@@ -119,8 +156,10 @@ class _BenchState extends State<_Bench> {
 
     final results = <String, Object>{};
     for (final (name, at) in [('start', 0.0), ('middle', 0.5), ('end', 1.0)]) {
-      var offset = (_controller.text.length * at).round();
-      _controller.selection = TextSelection.collapsed(offset: offset);
+      _controller.selection =
+          TextSelection.collapsed(offset: (_controller.text.length * at).round());
+      // In a table the cursor moves into the next cell.
+      var offset = _controller.selection.extentOffset;
       await Future<void>.delayed(const Duration(milliseconds: 500));
       final frames = <int>[];
       final clock = Stopwatch()..start();
@@ -153,6 +192,8 @@ class _BenchState extends State<_Bench> {
       'editor': _flutterField ? 'flutter TextField' : 'tailleaf NoteEditor',
       'bytes': _bytes,
       'pictures': _pictures,
+      'tables': _tables,
+      'open_ms': _opening,
       'decoded_mb': _pictureCache.bytes >> 20,
       'rss_mb': ProcessInfo.currentRss >> 20,
       'refresh_hz':

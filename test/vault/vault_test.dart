@@ -72,6 +72,8 @@ void main() {
     );
     expect(describe('  \n\n', 'File name'), (title: 'File name', snippet: ''));
     expect(describe('snake_case stays', '').title, 'snake_case stays');
+    expect(describe('T\n| a \\| b | **c** |\n|:-:|---|\n|  | d |\nx | y', '').snippet,
+        'a | b \u00B7 c \u00B7 d \u00B7 x | y');
     expect(describe('T\nCellar key\nWho reads it?\nName', '').snippet,
         'Cellar key \u00B7 Who reads it? Name');
   });

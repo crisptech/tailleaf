@@ -9,6 +9,16 @@ import 'package:tailleaf/vault/note_store.dart';
 import 'package:tailleaf/vault/vault.dart';
 
 class FakeSync implements SyncControl {
+  final _letters = StreamController<String>.broadcast(sync: true);
+  @override
+  Stream<String> get letters => _letters.stream;
+  @override
+  Future<void> lettersChanged() async => calls.add('letters');
+  @override
+  Future<bool> moveAway(MovingNote note, String letter) async => false;
+  @override
+  Future<void> movedAway() async {}
+
   @override
   Future<void> syncOnce() async => calls.add('once');
   @override

@@ -20,6 +20,8 @@ class LineLook {
     this.code = const [],
     this.picture,
     this.pictures,
+    this.cells,
+    this.tableRule = false,
     required this.ink,
     required this.quiet,
     required this.accent,
@@ -54,12 +56,44 @@ class LineLook {
   final PictureName? picture;
   final PictureCache? pictures;
 
+  /// The cells of a line of a table, each laid out on its own. Null for other lines.
+  final List<CellLook>? cells;
+
+  /// The `|---|` of a table, which takes no room.
+  final bool tableRule;
+
   final Color ink;
   final Color quiet;
   final Color accent;
   final Color onAccent;
   final Color box;
   final Color line;
+
+  LineLook withCells(List<CellLook> cells) => LineLook(
+        fontSize: fontSize,
+        cells: cells,
+        ink: ink,
+        quiet: quiet,
+        accent: accent,
+        onAccent: onAccent,
+        box: box,
+        line: line,
+      );
+}
+
+/// One cell of a table.
+@immutable
+class CellLook {
+  const CellLook(this.start, this.end, this.span, this.align, this.code);
+
+  /// The text that [span] shows, by character of the line.
+  final int start;
+  final int end;
+  final TextSpan span;
+  final TextAlign align;
+
+  /// Stretches of code inside the cell, counted from [start].
+  final List<(int, int)> code;
 }
 
 /// A line of the note with the [look] that `ParagraphPainter` draws.

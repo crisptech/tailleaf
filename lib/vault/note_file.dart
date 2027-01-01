@@ -76,11 +76,22 @@ final _ended = RegExp(r'[.!?:;,\u2026]$');
 final _prefix = RegExp(r'^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s*)?|\d{1,9}[.)]\s+)+');
 final _link = RegExp(r'!?\[([^\]]*)\]\([^)]*\)');
 final _marks = RegExp(r'\*\*|__|~~|`|(?<!\w)[*_]|[*_](?!\w)');
+final _bar = RegExp(r'(?<!\\)\|');
 final _noWords = RegExp(r'^[\s\-*_=`~#>|:]*$');
 
 /// One line of Markdown without its syntax.
 String plainLine(String line) {
   if (_noWords.hasMatch(line)) return '';
+  final bare = line.trim();
+  if (bare.startsWith('|') || bare.endsWith('|')) {
+    // A row of a table.
+    return bare
+        .split(_bar)
+        .map((cell) => plainLine(cell.replaceAll(r'\|', '\u2223')))
+        .where((cell) => cell.isNotEmpty)
+        .join(' \u00B7 ')
+        .replaceAll('\u2223', '|');
+  }
   return line
       .replaceFirst(_prefix, '')
       .replaceAllMapped(_link, (m) => m[1]!)

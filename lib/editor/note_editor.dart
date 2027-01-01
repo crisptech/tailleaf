@@ -354,6 +354,16 @@ class _NoteEditorState extends State<NoteEditor>
               onAdd();
             },
           ),
+        // A phone has them above its keyboard.
+        if (!_isTouch(Theme.of(context).platform))
+          for (final (:name, :run) in widget.controller.tableCommands)
+            ContextMenuButtonItem(
+              label: name,
+              onPressed: () {
+                state.hideToolbar();
+                run();
+              },
+            ),
       ],
     );
   }
@@ -374,6 +384,10 @@ class _NoteEditorState extends State<NoteEditor>
       (intent) => widget.controller.step = intent.forward ? 1 : -1,
       () => widget.controller.step = 0,
     ),
+    // Flutter's own action is for this wider kind of intent.
+    ExtendSelectionVerticallyToAdjacentLineIntent:
+        _Until<DirectionalCaretMovementIntent>(() => widget.controller.selection),
+    _CellIntent: _MoveCell(this),
     PasteTextIntent: _Paste((intent) => _paste(intent.cause)),
     UndoTextIntent: _Guarded<UndoTextIntent>(
       (_) => widget.controller.restoring = true,
@@ -391,14 +405,20 @@ class _NoteEditorState extends State<NoteEditor>
     final selection = TextSelectionTheme.of(context);
     final touch = _isTouch(theme.platform);
     final cursor = selection.cursorColor ?? theme.colorScheme.primary;
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
-            widget.controller.toggleMark(Mark.bold),
-        const SingleActivator(LogicalKeyboardKey.keyI, control: true): () =>
-            widget.controller.toggleMark(Mark.italic),
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.tab): _CellIntent(1),
+        SingleActivator(LogicalKeyboardKey.tab, shift: true): _CellIntent(-1),
       },
-      child: Actions(actions: _actions, child: _editor(context, theme, selection, touch, cursor)),
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
+              widget.controller.toggleMark(Mark.bold),
+          const SingleActivator(LogicalKeyboardKey.keyI, control: true): () =>
+              widget.controller.toggleMark(Mark.italic),
+        },
+        child: Actions(actions: _actions, child: _editor(context, theme, selection, touch, cursor)),
+      ),
     );
   }
 
@@ -498,6 +518,23 @@ class _Gestures extends TextSelectionGestureDetectorBuilder {
     super.onSingleTapUp(details);
   }
 
+  /// The menu is about the place that was clicked, for example a cell of a table.
+  /// Flutter leaves the cursor where it was.
+  @override
+  void onSecondaryTap() {
+    final at = renderEditable.lastSecondaryTapDownPosition;
+    final selection = _editor.widget.controller.selection;
+    if (at != null && selection.isValid) {
+      final offset = renderEditable.getPositionForPoint(at).offset;
+      if (offset < selection.start || offset > selection.end) {
+        renderEditable.selectPosition(cause: SelectionChangedCause.tap);
+        // One that is open is about another place. Otherwise this would only close it.
+        editableText.hideToolbar();
+      }
+    }
+    super.onSecondaryTap();
+  }
+
   // Boxes ticked one right after the other come as double and triple taps.
   @override
   void onDoubleTapDown(TapDragDownDetails details) {
@@ -521,6 +558,48 @@ class _Paste extends Action<PasteTextIntent> {
 
   @override
   void invoke(PasteTextIntent intent) => unawaited(_paste(intent));
+}
+
+/// Goes to another cell of a table.
+class _CellIntent extends Intent {
+  const _CellIntent(this.step);
+
+  final int step;
+}
+
+/// Outside of tables the Tab key does what it always does.
+class _MoveCell extends Action<_CellIntent> {
+  _MoveCell(this._editor);
+
+  final _NoteEditorState _editor;
+
+  @override
+  bool isEnabled(_CellIntent intent) {
+    final controller = _editor.widget.controller;
+    return !controller.showMarks && controller.isInTable;
+  }
+
+  @override
+  void invoke(_CellIntent intent) => _editor.widget.controller.moveCell(intent.step);
+}
+
+/// Runs Flutter's own action until the cursor has moved. The rows of a table have a
+/// place for each line of their tallest cell, and the other cells end before that.
+class _Until<T extends Intent> extends _Guarded<T> {
+  _Until(this._place) : super((_) {}, () {});
+
+  final TextSelection Function() _place;
+
+  @override
+  Object? invoke(T intent) {
+    final from = _place();
+    Object? result;
+    for (var i = 0; i < 200; i++) {
+      result = super.invoke(intent);
+      if (_place() != from) break;
+    }
+    return result;
+  }
 }
 
 /// Runs Flutter's own action with something set before and reset after it.

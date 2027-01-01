@@ -67,6 +67,14 @@ class NoteVersion {
 
   bool get deleted => hash.isEmpty;
 
+  /// Where the note is now, if it was moved into a private folder. It then left no
+  /// copy behind, so a device that gets this keeps none in its trash either, and
+  /// waits with it until it has the letter.
+  ///
+  /// Kept in the place of the name, which a deleted note does not need and must not
+  /// have any more. Versions before 0.9.0 do not look at it.
+  String? get letter => deleted && path.startsWith('>') ? path.substring(1) : null;
+
   /// True if nothing but the count differs.
   bool sameAs(NoteVersion other) =>
       hash == other.hash && (deleted || path == other.path);

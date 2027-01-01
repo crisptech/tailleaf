@@ -427,6 +427,50 @@ class NotesModel extends ChangeNotifier {
         }
       });
 
+  /// Puts the notes at [paths] into [private] and removes them here, on all devices.
+  /// Returns why some of them stayed, if any did. [onMoved] gets each that is gone.
+  Future<String?> moveTo(
+    PrivateStore private,
+    List<String> paths, {
+    required void Function(String path) onMoved,
+    void Function(int done, int all)? onProgress,
+  }) async {
+    String? problem;
+    for (final (i, chosen) in paths.indexed) {
+      onProgress?.call(i, paths.length);
+      await _inOrder(() async {
+        var path = chosen;
+        try {
+          if (session case final current? when current.note?.path == path) {
+            if (!await _leave()) throw VaultException(saveError ?? 'It could not be saved.');
+            // It may have got another name, or was empty and is gone.
+            final note = current.note;
+            _use(null);
+            if (note == null || !notes.any((n) => n.path == note.path)) return;
+            path = note.path;
+          }
+          final note = await _store.take(path);
+          final letter = await private.moveIn(note);
+          if (await sync!.moveAway(note, letter)) {
+            onMoved(path);
+          } else {
+            problem = '"$path" was changed just now, so it is in both places.';
+          }
+        } on VaultException catch (e) {
+          problem = '"$path" was not moved. ${e.message}';
+        }
+      });
+    }
+    await _inOrder(() async {
+      await sync!.movedAway();
+      await _reload();
+    });
+    return problem;
+  }
+
+  /// Shows what is there now, after something changed it from outside.
+  Future<void> reload() => _inOrder(_reload);
+
   Future<List<TrashedNote>> deletedNotes() => _inOrder(_store.trash);
 
   /// Puts a deleted note back. Throws [VaultException] if that fails.
