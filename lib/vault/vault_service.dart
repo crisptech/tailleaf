@@ -6,7 +6,9 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:sodium/sodium_sumo.dart' show SecureKey;
 
+import '../share/sharing.dart';
 import '../sync/letters.dart';
+import '../sync/local_network.dart';
 import '../sync/sync_engine.dart';
 import '../sync/sync_state.dart';
 import 'boxes.dart';
@@ -509,7 +511,7 @@ class _Sync implements SyncControl {
       (engine) async => engine.updater?.check(web);
   static Future<void> _open(SyncEngine engine) => engine.openPairing();
   static void _close(SyncEngine engine) => engine.closePairing();
-  static void _show(SyncEngine engine) => engine.showCode();
+  static Future<void> _show(SyncEngine engine) => engine.showCode();
   static void _hide(SyncEngine engine) => engine.hideCode();
   static void _stopEntering(SyncEngine engine) => engine.cancelEntering();
   static void _wake(SyncEngine engine) => engine.wake();
@@ -517,6 +519,12 @@ class _Sync implements SyncControl {
   static void _rest(SyncEngine engine) => engine.rest();
   static void Function(SyncEngine) _stay(bool on) => (engine) => engine.stay(on);
   static void _network(SyncEngine engine) => engine.networkChanged();
+  static void Function(SyncEngine) _networks(List<LocalNetwork> networks) =>
+      (engine) => engine.setNetworks(networks);
+  static void Function(SyncEngine) _use(bool on) => (engine) => engine.useNetwork(on);
+  static Future<Sharing> Function(SyncEngine) _share(
+          ShareStep step, String? person, String? name, String? path) =>
+      (engine) => engine.share(step, person: person, name: name, path: path);
   static Future<void> _once(SyncEngine engine) => engine.syncOnce();
   static void _stopOnce(SyncEngine engine) => engine.stopOnce();
 
@@ -552,6 +560,13 @@ class _Sync implements SyncControl {
   Future<void> stay(bool on) => _service._call(_stay(on));
   @override
   Future<void> networkChanged() => _service._call(_network);
+  @override
+  Future<void> setNetworks(List<LocalNetwork> networks) => _service._call(_networks(networks));
+  @override
+  Future<void> useNetwork(bool on) => _service._call(_use(on));
+  @override
+  Future<Sharing> share(ShareStep step, {String? person, String? name, String? path}) =>
+      _service._call(_share(step, person, name, path));
   @override
   Future<void> syncOnce() => _service._call(_once);
   @override

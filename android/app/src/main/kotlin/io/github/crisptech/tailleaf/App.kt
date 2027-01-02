@@ -6,14 +6,22 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.net.Inet4Address
 
 /**
  * The one Tailleaf in this process, with a screen or without. Android may make the
@@ -82,6 +90,50 @@ object App {
         whenListening { if (syncing === run) run() }
     }
 
+    /** The networks at home or at work that this phone is in. Their names stay unknown: Android only tells
+     *  them to apps that may know where the phone is. */
+    private fun networks(context: Context): List<Map<String, Any>> {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        if (watching == null) {
+            watching = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = soon()
+                override fun onLost(network: Network) = soon()
+                override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = soon()
+            }.also {
+                // Tailscale is a VPN, which a request leaves out unless told otherwise.
+                val all = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                manager.registerNetworkCallback(all.build(), it)
+            }
+        }
+        @Suppress("DEPRECATION")
+        return manager.allNetworks.mapNotNull { network ->
+            val kind = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            val wired = kind.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (kind.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            if (!wired && !kind.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return@mapNotNull null
+            val address = manager.getLinkProperties(network)?.linkAddresses
+                ?.firstOrNull { it.address is Inet4Address && !it.address.isLinkLocalAddress }
+                ?: return@mapNotNull null
+            mapOf(
+                "id" to "phone",
+                "name" to if (wired) "Ethernet" else "Wi-Fi",
+                "private" to true,
+                "address" to address.address.hostAddress!!,
+                "prefix" to address.prefixLength,
+            )
+        }
+    }
+
+    private var watching: ConnectivityManager.NetworkCallback? = null
+    private val clock = Handler(Looper.getMainLooper())
+    private val changed = Runnable { if (!StayService.runs) networkChanged() }
+
+    /** Several of these come together, from other threads. */
+    private fun soon() {
+        clock.removeCallbacks(changed)
+        clock.postDelayed(changed, 1_000)
+    }
+
     /** Wi-Fi, mobile data or Tailscale came or went. */
     fun networkChanged() {
         if (listens) channel!!.invokeMethod("network", null)
@@ -110,6 +162,7 @@ object App {
                 SyncJob.plan(context, call.arguments as Boolean)
                 result.success(null)
             }
+            "networks" -> result.success(networks(context))
             "stay" -> result.success(StayService.turn(context, call.arguments as Boolean))
             "stayShows" -> {
                 StayService.show(connected = call.arguments as Boolean)

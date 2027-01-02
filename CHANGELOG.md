@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.0 (2027-01-02)
+
+- **No Tailscale needed at home.** If your devices are in the same Wi-Fi or network, press the devices button, then **Use this network**
+  on both. Everything works there: pairing, notes, pictures, the private folder, Stay connected and updates from the computer. Paired
+  devices stay paired, and with Tailscale they go on syncing everywhere. Both devices need this version. See
+  [Without Tailscale](README.md#without-tailscale).
+- It is off until you switch it on, and Windows asks once whether Tailleaf may be reached in private networks.
+- **Share a note.** The new button with two people above a note gives you a link for someone else. They read the note in a browser,
+  on an iPhone too, and see your changes within about 3 seconds. They cannot change it. **Settings, People** shows who reads
+  what, and removes them at once. Your computer has to be on. Read [what to know first](README.md#share-a-note): in the
+  same Wi-Fi that page is not encrypted.
+- Measured: an edit reaches the other device as fast as over Tailscale, and the first sync of 1,000 notes is no slower (6.2 s against
+  6.6 s on one computer). In the Android emulator, 30 notes took 24 ms each, longest 235 ms. An open page showed 30 of 30 changes, each
+  within 2.9 s. Start time and memory are the same as in 0.11.0.
+- Tested: 36 random runs over both networks with changing addresses, 0 of 1,282 words lost. Listening in gave away no word, name or code.
+  Not tried yet on a real Wi-Fi and a real iPhone. More in [docs/bench](docs/bench/README.md).
+
 ## 0.11.0 (2027-01-02)
 
 - **Settings, Stay connected** on the phone: notes come and go at once while the app is closed, also with the phone in your pocket.

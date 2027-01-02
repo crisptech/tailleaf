@@ -5,7 +5,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../sync/local_network.dart';
 import '../update/updater.dart' show UpdateSetup;
+import '../vault/note_links.dart' show webAddress;
+
+export '../vault/note_links.dart' show webAddress;
 
 const _channel = MethodChannel('tailleaf/device');
 
@@ -26,14 +30,44 @@ Future<String> name() async {
   }
 }
 
-/// Only for tests without Tailscale: the address to use, and the one others call.
+/// Only for tests without Tailscale: the address to use, and the one others call. `none`
+/// if there is none.
 const _testNetwork = String.fromEnvironment('TAILLEAF_NET');
 List<String> get _test => switch (Platform.environment['TAILLEAF_NET'] ?? _testNetwork) {
       '' => const [],
       final both => both.split(','),
     };
-String? get testAddress => _test.firstOrNull;
+String? get testAddress => _test.firstOrNull == 'none' ? '' : _test.firstOrNull;
 String? get testShownAddress => _test.length < 2 ? null : _test[1];
+
+/// Only for tests: the network without Tailscale, such as `127.0.0.1/8`, or `real`.
+const _testLocal = String.fromEnvironment('TAILLEAF_LAN');
+
+/// The networks that this device is in, apart from Tailscale. From then on [listen] says
+/// when that may have changed.
+Future<List<LocalNetwork>> networks() async {
+  final given = Platform.environment['TAILLEAF_LAN'] ?? _testLocal;
+  if (given.isNotEmpty && given != 'real') {
+    final [address, prefix] = given.split('/');
+    return [
+      LocalNetwork(id: 'test', name: 'Test', address: address, prefix: int.parse(prefix)),
+    ];
+  }
+  // Test runs have no business in the real one.
+  if (testAddress != null && given != 'real') return const [];
+  try {
+    final all = await _channel.invokeListMethod<Map<Object?, Object?>>('networks');
+    return [for (final map in all ?? const <Map<Object?, Object?>>[]) LocalNetwork.fromMap(map)];
+  } on PlatformException {
+    return const [];
+  } on MissingPluginException {
+    return const [];
+  }
+}
+
+/// Opens the page of the Windows settings where a network becomes a private one.
+void openNetworkSettings() =>
+    _channel.invokeMethod<void>('networkSettings').catchError((_) {});
 
 /// Where to ask for new versions. Test runs ask nobody unless they are told to.
 const _testUpdates = String.fromEnvironment('TAILLEAF_UPDATE_URL');
@@ -179,16 +213,6 @@ Future<bool> openLink(String address) async {
   } on MissingPluginException {
     return false;
   }
-}
-
-/// [address] if it leads to a web page or a mailbox, otherwise null.
-Uri? webAddress(String address) {
-  final uri = Uri.tryParse(address.startsWith('www.') ? 'https://$address' : address);
-  return switch (uri?.scheme) {
-    'http' || 'https' when uri!.host.isNotEmpty => uri,
-    'mailto' when uri!.path.isNotEmpty => uri,
-    _ => null,
-  };
 }
 
 /// Puts the icon of the app next to the clock, with [text] on it, or takes it away.

@@ -480,6 +480,11 @@ class NoteIndex {
         modified: DateTime.fromMillisecondsSinceEpoch(row['modified'] as int),
       );
 
+  NoteSummary? summary(String path) => _db
+      .select('SELECT path, title, snippet, modified FROM notes WHERE path = ?', [path])
+      .map(_summary)
+      .firstOrNull;
+
   /// Every note, the last changed first.
   List<NoteSummary> all() => [
         for (final row in _db.select(

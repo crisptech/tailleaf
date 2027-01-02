@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/widgets.dart';
 
 import '../editor/markdown_controller.dart';
 import '../editor/picture_cache.dart';
 import '../editor/suggestions.dart';
 import '../sync/merge.dart';
+import '../sync/sync_state.dart';
 import '../vault/note_file.dart';
 import '../vault/note_index.dart';
 import '../vault/note_links.dart';
@@ -57,6 +59,12 @@ class EditSession {
 class NotesModel extends ChangeNotifier {
   NotesModel(this._store, {this._showMarks = false}) {
     _subscription = _store.changes.listen((_) => _filesChanged());
+    shared = sync?.state?.shared ?? const {};
+    _states = sync?.states.listen((state) {
+      if (setEquals(state.shared, shared)) return;
+      shared = state.shared;
+      _changed();
+    });
   }
 
   static const saveDelay = Duration(milliseconds: 400);
@@ -65,6 +73,10 @@ class NotesModel extends ChangeNotifier {
   final NoteStore _store;
 
   SyncControl? get sync => _store.sync;
+
+  /// The notes that other people can read.
+  late Set<String> shared;
+  StreamSubscription<SyncState>? _states;
 
   /// Whether the notes are encrypted on the disk.
   bool get isSealed => _store.isSealed;
@@ -669,6 +681,7 @@ class NotesModel extends ChangeNotifier {
     _disposed = true;
     _saveTimer?.cancel();
     _subscription.cancel();
+    _states?.cancel();
     messages.close();
     session?.controller.dispose();
     pictures.dispose();

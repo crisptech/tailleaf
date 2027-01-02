@@ -17,6 +17,7 @@ class Device {
     required this.address,
     required this.port,
     this.seen,
+    this.local,
   });
 
   final String id;
@@ -26,12 +27,21 @@ class Device {
   /// Known to these two devices only. Each connection must prove it.
   final Uint8List key;
 
-  /// Its Tailscale address, which stays the same.
+  /// Its Tailscale address, which stays the same. Empty if it was never seen there.
   final String address;
   final int port;
   final DateTime? seen;
 
-  Device change({String? name, String? address, int? port, DateTime? seen}) => Device(
+  /// Where it was last on a network without Tailscale.
+  final ({String address, int port})? local;
+
+  Device change(
+          {String? name,
+          String? address,
+          int? port,
+          DateTime? seen,
+          ({String address, int port})? local}) =>
+      Device(
         id: id,
         name: name ?? this.name,
         mobile: mobile,
@@ -39,6 +49,7 @@ class Device {
         address: address ?? this.address,
         port: port ?? this.port,
         seen: seen ?? this.seen,
+        local: local ?? this.local,
       );
 }
 
@@ -73,9 +84,14 @@ class SyncBook {
     }
   }
 
+  static const _tables = [
+    'me', 'devices', 'notes', 'bases', 'dated', 'resting', 'local', 'networks', //
+    'people', 'shares', 'codes', 'browsers', 'gate', //
+  ];
+
   /// Takes over everything from [other], for a book that is still empty.
   void copyFrom(SyncBook other) => transaction(() {
-        for (final table in ['me', 'devices', 'notes', 'bases', 'dated', 'resting']) {
+        for (final table in _tables) {
           _db.execute('DELETE FROM $table');
           final rows = other._db.select('SELECT * FROM $table');
           if (rows.isEmpty) continue;
@@ -113,6 +129,21 @@ class SyncBook {
         );
         CREATE TABLE IF NOT EXISTS dated (device TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS resting (device TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS local (
+          device TEXT PRIMARY KEY, address TEXT NOT NULL, port INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS networks (id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS shares (
+          id TEXT PRIMARY KEY, person TEXT NOT NULL, note TEXT NOT NULL, UNIQUE (person, note)
+        );
+        CREATE TABLE IF NOT EXISTS codes (
+          person TEXT PRIMARY KEY, code TEXT NOT NULL, ends INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS browsers (
+          hash TEXT PRIMARY KEY, person TEXT NOT NULL, seen INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS gate (port INTEGER NOT NULL);
       ''');
       final rows = db.select('SELECT id FROM me');
       final me = rows.isEmpty ? randomId() : rows.first['id'] as String;
@@ -257,7 +288,10 @@ class SyncBook {
   // ----------------------------------------------------------------- devices
 
   List<Device> devices() => [
-        for (final row in _db.select('SELECT * FROM devices ORDER BY name, id'))
+        for (final row in _db.select('''
+          SELECT devices.*, local.address AS here, local.port AS gate
+          FROM devices LEFT JOIN local ON local.device = devices.id ORDER BY name, id
+        '''))
           Device(
             id: row['id'] as String,
             name: row['name'] as String,
@@ -268,21 +302,120 @@ class SyncBook {
             seen: row['seen'] == null
                 ? null
                 : DateTime.fromMillisecondsSinceEpoch(row['seen'] as int),
+            local: row['here'] == null
+                ? null
+                : (address: row['here'] as String, port: row['gate'] as int),
           ),
       ];
 
   Device? device(String id) => devices().where((d) => d.id == id).firstOrNull;
 
-  void putDevice(Device d) => _db.execute(
-        'INSERT OR REPLACE INTO devices VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [d.id, d.name, d.mobile ? 1 : 0, d.key, d.address, d.port, d.seen?.millisecondsSinceEpoch],
-      );
+  void putDevice(Device d) {
+    _db.execute(
+      'INSERT OR REPLACE INTO devices VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [d.id, d.name, d.mobile ? 1 : 0, d.key, d.address, d.port, d.seen?.millisecondsSinceEpoch],
+    );
+    if (d.local case final local?) {
+      _db.execute(
+          'INSERT OR REPLACE INTO local VALUES (?, ?, ?)', [d.id, local.address, local.port]);
+    }
+  }
+
+  // ------------------------------------------------------------------ people
+
+  /// Those who may read some notes in a browser. They are no devices and never sync.
+  List<({String id, String name})> people() => [
+        for (final row in _db.select('SELECT * FROM people ORDER BY name COLLATE NOCASE, id'))
+          (id: row['id'] as String, name: row['name'] as String),
+      ];
+
+  void putPerson(String id, String name) =>
+      _db.execute('INSERT OR REPLACE INTO people VALUES (?, ?)', [id, name]);
+
+  void removePerson(String id) => transaction(() => _db
+    ..execute('DELETE FROM people WHERE id = ?', [id])
+    ..execute('DELETE FROM shares WHERE person = ?', [id])
+    ..execute('DELETE FROM codes WHERE person = ?', [id])
+    ..execute('DELETE FROM browsers WHERE person = ?', [id]));
+
+  List<({String id, String note})> sharesWith(String person) => [
+        for (final row in _db.select('SELECT id, note FROM shares WHERE person = ?', [person]))
+          (id: row['id'] as String, note: row['note'] as String),
+      ];
+
+  Set<String> sharedNotes() =>
+      {for (final row in _db.select('SELECT note FROM shares')) row['note'] as String};
+
+  void share(String person, String note) =>
+      _db.execute('INSERT OR IGNORE INTO shares VALUES (?, ?, ?)', [randomId(), person, note]);
+
+  void unshare(String person, String note) =>
+      _db.execute('DELETE FROM shares WHERE person = ? AND note = ?', [person, note]);
+
+  void endShares(String note) => _db.execute('DELETE FROM shares WHERE note = ?', [note]);
+
+  /// A new one takes the place of the one before.
+  void putCode(String person, String code, DateTime ends) => _db.execute(
+      'INSERT OR REPLACE INTO codes VALUES (?, ?, ?)', [person, code, ends.millisecondsSinceEpoch]);
+
+  ({String code, DateTime ends})? codeOf(String person, DateTime now) => _db
+      .select('SELECT code, ends FROM codes WHERE person = ? AND ends > ?',
+          [person, now.millisecondsSinceEpoch])
+      .map((row) => (
+            code: row['code'] as String,
+            ends: DateTime.fromMillisecondsSinceEpoch(row['ends'] as int),
+          ))
+      .firstOrNull;
+
+  String? ownerOfCode(String code, DateTime now) => _db
+      .select('SELECT person FROM codes WHERE code = ? AND ends > ?',
+          [code, now.millisecondsSinceEpoch])
+      .map((row) => row['person'] as String)
+      .firstOrNull;
+
+  /// The code of [person] becomes the key of one browser, of which only the [hash] stays.
+  void useCode(String person, String hash, DateTime now) => transaction(() => _db
+    ..execute('DELETE FROM codes WHERE person = ?', [person])
+    ..execute(
+        'INSERT INTO browsers VALUES (?, ?, ?)', [hash, person, now.millisecondsSinceEpoch]));
+
+  String? ownerOfBrowser(String hash, DateTime now) {
+    final row = _db.select('SELECT person, seen FROM browsers WHERE hash = ?', [hash]).firstOrNull;
+    if (row == null) return null;
+    final ms = now.millisecondsSinceEpoch;
+    // An open page asks every few seconds.
+    if ((ms - (row['seen'] as int)).abs() > 60000) {
+      _db.execute('UPDATE browsers SET seen = ? WHERE hash = ?', [ms, hash]);
+    }
+    return row['person'] as String;
+  }
+
+  /// When each browser of [person] was last there.
+  List<DateTime> browsersOf(String person) => [
+        for (final row in _db.select('SELECT seen FROM browsers WHERE person = ?', [person]))
+          DateTime.fromMillisecondsSinceEpoch(row['seen'] as int),
+      ];
+
+  /// The port of the shared page, which is part of every link.
+  int? get gate => _db.select('SELECT port FROM gate').firstOrNull?['port'] as int?;
+  set gate(int? port) {
+    _db.execute('DELETE FROM gate');
+    if (port != null) _db.execute('INSERT INTO gate VALUES (?)', [port]);
+  }
+
+  /// Networks without Tailscale that the owner allowed.
+  Set<String> networks() =>
+      {for (final row in _db.select('SELECT id FROM networks')) row['id'] as String};
+
+  void allowNetwork(String id, bool on) => _db.execute(
+      on ? 'INSERT OR IGNORE INTO networks VALUES (?)' : 'DELETE FROM networks WHERE id = ?', [id]);
 
   void removeDevice(String id) => _db
     ..execute('DELETE FROM devices WHERE id = ?', [id])
     ..execute('DELETE FROM bases WHERE device = ?', [id])
     ..execute('DELETE FROM dated WHERE device = ?', [id])
-    ..execute('DELETE FROM resting WHERE device = ?', [id]);
+    ..execute('DELETE FROM resting WHERE device = ?', [id])
+    ..execute('DELETE FROM local WHERE device = ?', [id]);
 
   /// Phones that stay connected while their app is closed, so they may be called.
   Set<String> resting() =>

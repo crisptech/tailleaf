@@ -42,6 +42,7 @@ class StayService : Service() {
         private const val LONGEST = 30_000L
 
         private var running: StayService? = null
+        val runs get() = running != null
         private var connected = false
 
         /** Android ends the app if the service is stopped before its notification is there. */

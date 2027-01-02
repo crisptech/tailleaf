@@ -1,16 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:sodium/sodium_sumo.dart' show CryptoPwhashAlgorithm, SodiumSumo;
 
+import '../share/share_desk.dart';
+import '../share/share_server.dart' show Door;
+import '../share/sharing.dart';
 import '../update/updater.dart';
 import '../vault/key_file.dart';
 import '../vault/picture_name.dart';
 import '../vault/vault.dart';
 import 'letters.dart';
+import 'local_network.dart';
 import 'pairing_code.dart';
 import 'peer_session.dart';
 import 'replica.dart';
@@ -27,7 +33,9 @@ class SyncSetup {
     required this.mobile,
     this.address,
     this.shownAddress,
+    this.local,
     this.ports = usualPorts,
+    this.pagePorts,
     this.update,
     this.boxes,
     this.asleep = false,
@@ -40,15 +48,23 @@ class SyncSetup {
   final String name;
   final bool mobile;
 
-  /// Only for tests on one computer. Otherwise the Tailscale address is used.
+  /// Only for tests on one computer. Otherwise the Tailscale address is used. Empty if
+  /// there is no Tailscale.
   final String? address;
 
-  /// What others have to call to reach [address], if that differs.
+  /// What others have to call to reach this device, if that differs. Only for tests.
   final String? shownAddress;
+
+  /// The network without Tailscale, if it is known from the start. Else the app says it
+  /// with [SyncEngine.setNetworks].
+  final LocalNetwork? local;
 
   /// Where this device can be called: the first of these that is free. The others
   /// must know the same ones, in the same order.
   final List<int> ports;
+
+  /// The same for the page with shared notes. Only for tests.
+  final List<int>? pagePorts;
 
   /// Windows sets blocks of ports aside for virtual machines, others each time. So
   /// the later ones are far from each other. Versions before 0.5.1 know the first four.
@@ -71,8 +87,9 @@ class SyncSetup {
 
 /// Finds the paired devices, keeps connections to them and pairs new ones.
 ///
-/// It only ever listens on the Tailscale address and only talks to addresses of
-/// the same network. It calls no server; only [updater] may ask one for new versions.
+/// It only ever listens on the Tailscale address, and in networks that the owner allowed,
+/// where it encrypts everything itself. It only talks to addresses of the same network.
+/// It calls no server; only [updater] may ask one for new versions.
 /// As long as no device is paired and nobody is about to pair one, it does not
 /// listen at all.
 class SyncEngine {
@@ -84,7 +101,9 @@ class SyncEngine {
     );
     replica = Replica(vault, book, announce: _announce);
     _devices = book.devices();
+    if (!setup.mobile) desk = ShareDesk(vault, book, ports: setup.pagePorts, onChange: _shareChanged);
     if (setup.update case final update?) updater = Updater(update, onChange: _tell);
+    if (setup.local case final local?) _networks = [local];
     _tick();
     _beat();
   }
@@ -127,6 +146,9 @@ class SyncEngine {
   late final SyncBook book;
   late final Replica replica;
   Updater? updater;
+
+  /// Who may read which notes in a browser. Only a computer shows them.
+  ShareDesk? desk;
   DateTime _nextVersionLook = DateTime(0);
 
   /// Null while a phone rests and there is nothing to do.
@@ -153,13 +175,20 @@ class SyncEngine {
   final _problems = <String, String>{};
   int _answering = 0;
 
-  ServerSocket? _server;
-  InternetAddress? _address;
+  final _tailnet = _Net();
 
-  /// The place of the port in use among [SyncSetup.ports].
-  int _place = 0;
+  /// The network that the device is in without Tailscale, if the owner allowed it.
+  final _home = _Net();
+  LocalNetwork? _local;
+  List<LocalNetwork> _networks = const [];
+  late final Set<String> _allowed = book.networks();
+
+  bool get _hasNetwork => _tailnet.address != null || _home.address != null;
+  bool get _listens => _tailnet.server != null || _home.server != null;
+  String? get _bindProblem => _tailnet.problem ?? _home.problem;
+
+  late final SodiumSumo _sodium = vault.keys?.sodium ?? loadSodium();
   DateTime _nextLook = DateTime(0);
-  String? _bindProblem;
   bool _pairing = false;
   late bool _awake = !setup.asleep;
   bool _stopped = false;
@@ -168,6 +197,9 @@ class SyncEngine {
 
   PairingCode? _code;
   DateTime? _codeEnds;
+
+  /// What the code becomes on a network that is not encrypted.
+  ({Uint8List salt, List<int> key})? _slowCode;
   int _tries = 0;
 
   // ------------------------------------------------------------------- state
@@ -180,12 +212,20 @@ class SyncEngine {
       });
 
   SyncState get state => SyncState(
-        network: _address != null,
+        network: _hasNetwork,
+        local: switch (_candidate) {
+          final local? => LocalState(
+              name: local.name, isPrivate: local.isPrivate, allowed: _allowed.contains(local.id)),
+          null => null,
+        },
+        usesLocal: _allowed.isNotEmpty,
         problem: _bindProblem,
         code: _code?.toString(),
         codeEnds: _codeEnds,
         update: updater?.state,
         busy: _resting && _timer != null,
+        looksAround: _pairing || _allowed.isNotEmpty || _shares,
+        shared: _sharedPaths,
         devices: [
           for (final d in _devices)
             DeviceState(
@@ -212,6 +252,7 @@ class SyncEngine {
   }
 
   void _announce(NoteVersion version, String? from) {
+    if (version.deleted) desk?.ended(version.id);
     for (final link in _links.values) {
       if (link.device.id != from) link.session.push(version);
     }
@@ -238,7 +279,7 @@ class SyncEngine {
 
   /// The address of this device on the tailnet, if it is connected.
   Future<InternetAddress?> _findAddress() async {
-    if (setup.address != null) return InternetAddress(setup.address!);
+    if (setup.address case final given?) return given.isEmpty ? null : InternetAddress(given);
     final all = await NetworkInterface.list(type: InternetAddressType.IPv4);
     for (final interface in all) {
       // Phone networks use the same range of addresses, so the name counts too.
@@ -250,56 +291,242 @@ class SyncEngine {
     return null;
   }
 
+  /// Addresses of Tailscale.
   bool _isNear(InternetAddress other) {
-    final a = _address?.rawAddress, b = other.rawAddress;
+    final a = _tailnet.address?.rawAddress, b = other.rawAddress;
     return a != null && b.length == 4 && a[0] == b[0] && a[1] & 0xC0 == b[1] & 0xC0;
   }
 
-  Future<void> _look() async {
+  /// The network that the screen speaks of.
+  LocalNetwork? get _candidate =>
+      _networks.where((n) => _allowed.contains(n.id)).firstOrNull ??
+      _networks.where((n) => n.isPrivate).firstOrNull ??
+      _networks.firstOrNull;
+
+  /// The networks that this device is in now, without Tailscale.
+  void setNetworks(List<LocalNetwork> networks) {
+    if (networks.length == _networks.length &&
+        networks.indexed.every((n) => _networks[n.$1] == n.$2)) {
+      return;
+    }
+    _networks = networks;
+    _nextLook = DateTime(0);
+    _tell();
+    if (_resting) _beat();
+    _tick();
+  }
+
+  /// Whether the network that this device is in now may be used without Tailscale.
+  void useNetwork(bool on) {
+    final local = _candidate;
+    if (local == null) throw const VaultException('This device is in no network.');
+    if (on ? !_allowed.add(local.id) : !_allowed.remove(local.id)) return;
+    book.allowNetwork(local.id, on);
+    _nextLook = DateTime(0);
+    _nextDial.clear();
+    _failures.clear();
+    _tell();
+    if (_resting) _beat();
+    _tick();
+  }
+
+  // ------------------------------------------------------------------- share
+
+  /// Someone looked at who may read what, so the address of the page is of interest.
+  bool _shares = false;
+
+  Set<String> get _sharedPaths {
+    final ids = desk?.shared ?? {for (final link in _links.values) ...link.session.shared};
+    return {
+      for (final id in ids)
+        if (book.note(id) case final version? when !version.deleted) version.path,
+    };
+  }
+
+  void _shareChanged() {
+    if (_stopped) return;
+    for (final link in _links.values) {
+      if (link.device.mobile) link.session.tellShared(desk!.shared);
+    }
+    _nextLook = DateTime(0);
+    _tell();
+    _tick();
+  }
+
+  /// The places where the page may be reached now.
+  List<Door> get _doors => [
+        if (desk!.shared.isNotEmpty) ...[
+          if (_tailnet.address case final address?) (address: address, lets: _isNear),
+          if (_home.address case final address?) (address: address, lets: _local!.contains),
+        ],
+      ];
+
+  Future<Map<String, Object?>> _answerShare(Map<String, Object?> ask) async {
+    try {
+      final found = await _shareHere(
+        ShareStep.values.byName('${ask['do']}'),
+        person: ask['person'] as String?,
+        name: ask['name'] as String?,
+        note: ask['note'] as String?,
+      );
+      return found.toJson();
+    } on VaultException catch (e) {
+      return {'error': e.message};
+    } on ArgumentError {
+      return {'error': 'The computer needs the newest version of Tailleaf for this.'};
+    }
+  }
+
+  Future<Sharing> _shareHere(ShareStep step, {String? person, String? name, String? note}) async {
+    if (!_shares) {
+      _shares = true;
+      _nextLook = DateTime(0);
+      _tell();
+    }
+    desk!.take(step, person: person, name: name, note: note);
+    // The door may have to open first, and only then the link is certain. One look may be
+    // on its way that knew nothing of this.
+    await _look();
+    await _look();
+    if (_stopped) throw const VaultException('The notes were closed.');
+    final found = desk!.take(ShareStep.look, note: note);
+    final port = desk!.server.places;
+    final usual = book.gate ?? desk!.server.ports.first;
+    String link(InternetAddress at) => 'http://${at.address}:${port[at] ?? usual}';
+    return Sharing(
+      people: found.people,
+      note: found.note,
+      problem: found.problem,
+      links: [
+        if (_home.address case final address?) (address: link(address), isLocal: true),
+        if (_tailnet.address case final address?) (address: link(address), isLocal: false),
+      ],
+    );
+  }
+
+  /// See [SyncControl.share].
+  Future<Sharing> share(ShareStep step, {String? person, String? name, String? path}) async {
+    replica.scan();
+    final note = path == null ? null : book.at(path)?.id;
+    if (path != null && note == null && step != ShareStep.look) {
+      throw const VaultException('This note was moved or deleted.');
+    }
+    if (desk != null) return _shareHere(step, person: person, name: name, note: note);
+    final computers = [for (final link in _links.values) if (!link.device.mobile) link];
+    final link = computers.where((l) => l.session.canShare).firstOrNull;
+    if (link == null) {
+      throw VaultException(computers.isEmpty
+          ? 'Your computer shows the shared notes, and it is not connected now.'
+          : 'Your computer needs the newest version of Tailleaf to share notes.');
+    }
+    final Map<String, Object?> answer;
+    try {
+      answer = await link.session.askToShare(
+          {'do': step.name, 'person': person, 'name': name, 'note': note});
+    } on Exception {
+      throw const VaultException('The computer did not answer. Try again.');
+    }
+    if (answer['error'] case final String error) throw VaultException(error);
+    return Sharing.fromJson(answer);
+  }
+
+  Future<void>? _looking;
+
+  /// Looks at the networks, one look at a time.
+  Future<void> _look() => _looking ??= _lookOnce().whenComplete(() => _looking = null);
+
+  Future<void> _lookOnce() async {
     final now = DateTime.now();
     if (now.isBefore(_nextLook)) return;
     // Looking is cheap but not free: seldom while all is well.
-    _nextLook = now.add(Duration(seconds: _links.isNotEmpty ? 60 : (_server == null ? 2 : 10)));
+    final others = _pairing || _devices.isNotEmpty;
+    _nextLook =
+        now.add(Duration(seconds: _links.isNotEmpty ? 60 : (!_listens && others ? 2 : 10)));
+    final wanted = others || _shares || (desk?.shared.isNotEmpty ?? false);
     InternetAddress? found;
-    if (_pairing || _devices.isNotEmpty) {
+    if (wanted) {
       try {
         found = await _findAddress();
       } on SocketException {
         return;
       }
     }
-    if (_stopped || found == _address && (_server != null || found == null)) return;
-    await _server?.close();
-    _server = null;
-    _address = found;
-    _bindProblem = null;
-    for (var place = 0; found != null && place < setup.ports.length; place++) {
-      try {
-        final server = await ServerSocket.bind(found, setup.ports[place]);
-        if (_stopped) {
-          await server.close();
-          return;
-        }
-        _server = server;
-        _place = place;
-        server.listen(_accept, onError: (_) => _forgetServer(), onDone: _forgetServer);
-        break;
-      } on SocketException {
-        // Taken, for example by a second window.
+    if (_stopped) return;
+    final moved = await _listen(_tailnet, found, _accept, always: others);
+    if (_stopped) return;
+    final local = _candidate;
+    final use = wanted && local != null && local.isPrivate && _allowed.contains(local.id);
+    final before = _home.address;
+    if (_local != local) _metHere = false;
+    _local = use ? local : null;
+    final went = await _listen(_home, use ? local.ip : null, _acceptSealed,
+        // A phone is only called where it found its computer.
+        always: others && (!setup.mobile || _pairing || _metHere));
+    if (_stopped) return;
+    if (desk case final desk?) await desk.server.openAt(_doors);
+    if (_stopped) return;
+    if (before != null && before != _home.address) {
+      for (final link in [..._links.values]) {
+        if (link.net != _home) continue;
+        // The phone has not noticed yet, and where it was it is still.
+        if (!setup.mobile) _callBack.add(link.device.id);
+        link.close();
       }
     }
-    if (found != null && _server == null) {
-      _bindProblem = 'Other programs use the ports that Tailleaf needs.';
-    }
-    if (_address == null) _hideCode();
+    if (!_hasNetwork) _hideCode();
+    if (!moved && !went) return;
     _nextDial.clear();
     _failures.clear();
     _tell();
   }
 
-  void _forgetServer() {
-    _server = null;
-    _nextLook = DateTime(0);
+  /// This phone met a computer in the network that it is in now.
+  bool _metHere = false;
+
+  /// Phones that are called once although they do not rest: this computer got another
+  /// address and they cannot know.
+  final _callBack = <String>{};
+
+  /// Makes [net] listen at [address], if it does not. Returns whether anything changed.
+  Future<bool> _listen(_Net net, InternetAddress? address, void Function(Socket) accept,
+      {required bool always}) async {
+    final changed = address != net.address;
+    if (!changed && (address == null || always == (net.server != null))) return false;
+    await net.close();
+    if (_stopped) return true;
+    net.address = address;
+    if (address == null || !always) return changed;
+    for (var place = 0; place < setup.ports.length; place++) {
+      try {
+        final server = await ServerSocket.bind(address, setup.ports[place]);
+        if (_stopped) {
+          await server.close();
+          return true;
+        }
+        net
+          ..server = server
+          ..place = place;
+        void forget() {
+          if (net.server == server) net.server = null;
+          _nextLook = DateTime(0);
+        }
+
+        server.listen(accept, onError: (_) => forget(), onDone: forget);
+        break;
+      } on SocketException {
+        // Taken, for example by a second window.
+      }
+    }
+    if (net.server == null) {
+      net.problem = 'Other programs use the ports that Tailleaf needs.';
+    } else if (net == _home) {
+      net.beacon = await Beacon.start(_local!, setup.ports,
+          port: setup.ports[net.place],
+          keys: () => _devices.map((d) => d.key),
+          isPairing: () => _slowCode != null);
+      if (_stopped) net.beacon?.close();
+    }
+    return true;
   }
 
   // ------------------------------------------------------------------ rhythm
@@ -331,10 +558,15 @@ class SyncEngine {
       for (final device in _devices) {
         // A phone calls as soon as the app is open there. Calling it all the
         // time would only empty its battery.
-        if (device.mobile && !setup.mobile && !_restingPhones.contains(device.id)) continue;
+        if (device.mobile &&
+            !setup.mobile &&
+            !_restingPhones.contains(device.id) &&
+            !_callBack.contains(device.id)) {
+          continue;
+        }
         if (_resting && _once == null && !_mayCall(device)) continue;
         if (_links.containsKey(device.id) || _dialing.contains(device.id)) continue;
-        if (_address == null || now.isBefore(_nextDial[device.id] ?? now)) continue;
+        if (_ways(device).isEmpty || now.isBefore(_nextDial[device.id] ?? now)) continue;
         unawaited(_dial(device));
       }
       _settle();
@@ -441,10 +673,12 @@ class SyncEngine {
       }
     }
     for (final device in _devices) {
-      if (_address != null && !_links.containsKey(device.id) && _mayCall(device)) done = false;
+      if (_ways(device).isNotEmpty && !_links.containsKey(device.id) && _mayCall(device)) {
+        done = false;
+      }
     }
     // Android may need a moment to give a sleeping phone its network back.
-    if (_address == null && _sinceRest.elapsed < const Duration(seconds: 5)) done = false;
+    if (!_hasNetwork && _sinceRest.elapsed < const Duration(seconds: 5)) done = false;
     if (!done) return;
     _timer?.cancel();
     _timer = null;
@@ -534,13 +768,13 @@ class SyncEngine {
   bool _isDone(Duration since) {
     if (_devices.isEmpty) return true;
     // Android may need a moment to give a sleeping phone its network back.
-    if (_address == null) return since > const Duration(seconds: 5);
+    if (!_hasNetwork) return since > const Duration(seconds: 5);
     // All, and not any: each has to know that the others are done.
     var done = true;
     for (final device in _devices) {
       if (_links[device.id] case final link?) {
         if (!link.isDone) done = false;
-      } else if ((_failures[device.id] ?? 0) < 2) {
+      } else if (_ways(device).isNotEmpty && (_failures[device.id] ?? 0) < 2) {
         // The second call tries all ports. Then nobody is there.
         done = false;
       }
@@ -568,7 +802,9 @@ class SyncEngine {
     _telling?.cancel();
     _sleeping?.cancel();
     _dropAll();
-    await _server?.close();
+    await desk?.server.close();
+    await _tailnet.close();
+    await _home.close();
     try {
       replica.scrub();
     } finally {
@@ -578,33 +814,48 @@ class SyncEngine {
 
   // ------------------------------------------------------------- connections
 
-  Map<String, Object?> get _me => {
+  Map<String, Object?> _meOn(_Net net) => {
         'id': book.me,
         'name': setup.name,
         'mobile': setup.mobile,
-        'port': setup.ports[_place],
+        'port': setup.ports[net.place],
+        // Where else to find this device.
+        if (net == _home && _tailnet.address != null)
+          'tailnet': [_tailnet.address!.address, setup.ports[_tailnet.place]],
+        if (net == _tailnet && _home.address != null)
+          'local': [setup.shownAddress ?? _home.address!.address, setup.ports[_home.place]],
       };
 
-  Future<Socket> _connect(InternetAddress address, int port, {int seconds = 4}) =>
+  Future<Socket> _connect(_Net net, InternetAddress address, int port, {int seconds = 4}) =>
       Socket.connect(address, port,
-          sourceAddress: setup.address == null ? null : _address,
+          sourceAddress: net == _home || setup.address != null ? net.address : null,
           timeout: Duration(seconds: seconds));
 
   /// Calls all [ports] at once and keeps the first where the other side proves that
   /// it knows [key]. Another program may answer at the others. If none does, throws
   /// what says most: a refusal by Tailleaf, else what came from the first port.
-  Future<({Wire wire, int port})> _call(
-      InternetAddress address, List<int> ports, Map<String, Object?> hello, List<int> key,
+  Future<_Found> _call(_Net net, InternetAddress address, List<int> ports, String purpose,
+      FutureOr<List<int>> Function(Uint8List? salt) keyFor,
       {int seconds = 4}) {
-    final found = Completer<({Wire wire, int port})>();
+    final found = Completer<_Found>();
     final failed = <int, (Object, StackTrace)>{};
     Future<void> one(int port) async {
       Wire? wire;
       try {
-        wire = Wire(await _connect(address, port, seconds: seconds));
-        if (!found.isCompleted) await wire.dial(hello, key).timeout(const Duration(seconds: 8));
+        wire = Wire(await _connect(net, address, port, seconds: seconds));
+        Map<String, Object?>? said;
+        if (!found.isCompleted) {
+          final patience = Duration(seconds: max(8, seconds));
+          if (net == _home) {
+            said = await wire
+                .dialSealed(_sodium, purpose, _meOn(net), keyFor)
+                .timeout(patience);
+          } else {
+            await wire.dial({'for': purpose, ..._meOn(net)}, await keyFor(null)).timeout(patience);
+          }
+        }
         if (found.isCompleted) return wire.close();
-        found.complete((wire: wire, port: port));
+        found.complete((wire: wire, address: address, port: port, net: net, said: said));
       } catch (e, trace) {
         wire?.close();
         failed[port] = (e, trace);
@@ -619,36 +870,87 @@ class SyncEngine {
     return found.future;
   }
 
+  /// The networks where [device] may be, the one where it was last first.
+  List<_Net> _ways(Device device) => [
+        if (_tailnet.address != null && device.address.isNotEmpty) _tailnet,
+        if (_home.address != null) _home,
+      ]..sort((a, b) => (b == _lastWay[device.id] ? 1 : 0) - (a == _lastWay[device.id] ? 1 : 0));
+
+  final _lastWay = <String, _Net>{};
+
+  Future<_Found> _find(Device device) async {
+    (Object, StackTrace)? why;
+    for (final net in _ways(device)) {
+      try {
+        return await (net == _home ? _findAtHome(device) : _findOnTailnet(device));
+      } catch (e, trace) {
+        if (why == null || e is Refusal) why = (e, trace);
+      }
+    }
+    if (why == null) throw const SocketException('No network');
+    Error.throwWithStackTrace(why.$1, why.$2);
+  }
+
+  /// Asks the whole network, because the address may be another one each day. Some
+  /// networks do not pass such questions on, so the last address is tried as well.
+  Future<_Found> _findAtHome(Device device) async {
+    List<int> key(Uint8List? _) => device.key;
+    final place = (await search(_local!, setup.ports, key: device.key)).firstOrNull;
+    if (place != null) return _call(_home, place.address, [place.port], 'notes', key, seconds: 3);
+    final last = device.local;
+    final address = last == null ? null : InternetAddress(last.address);
+    if (address == null || !_local!.contains(address)) {
+      throw const SocketException('Not in this network');
+    }
+    final all = (_failures[device.id] ?? 0) % 5 == 1;
+    return _call(
+        _home, address, all ? {last!.port, ...setup.ports}.toList() : [last!.port], 'notes', key,
+        seconds: 3);
+  }
+
   /// Calls [device] where it was last. It may have had to move to another port since,
   /// and cannot tell a phone. So the second try looks at all of them, and then every
   /// fifth, because most of the time the other device is just off.
-  Future<({Wire wire, int port})> _find(Device device) async {
+  Future<_Found> _findOnTailnet(Device device) async {
     final address = InternetAddress(device.address);
-    final hello = {'for': 'notes', ..._me};
+    List<int> key(Uint8List? _) => device.key;
     final all = {device.port, ...setup.ports}.toList();
-    if ((_failures[device.id] ?? 0) % 5 == 1) return _call(address, all, hello, device.key);
+    if ((_failures[device.id] ?? 0) % 5 == 1) return _call(_tailnet, address, all, 'notes', key);
     try {
-      return await _call(address, [device.port], hello, device.key);
+      return await _call(_tailnet, address, [device.port], 'notes', key);
     } on SocketException {
       rethrow;
     } on Refusal {
       rethrow;
     } catch (_) {
       // Another program has that port now, so the device is on and somewhere else.
-      return _call(address, all, hello, device.key);
+      return _call(_tailnet, address, all, 'notes', key);
     }
   }
 
   Future<void> _dial(Device device) async {
     _dialing.add(device.id);
     try {
-      final (:wire, :port) = await _find(device);
+      final found = await _find(device);
+      if (found.said case final said? when said['id'] != device.id) {
+        found.wire.close();
+        throw const SocketException('Somebody else');
+      }
       _failures.remove(device.id);
       _dialing.remove(device.id);
       // It may have been removed, or paired again with another key, meanwhile.
       final now = _devices.where((d) => d.id == device.id).firstOrNull;
-      if (now != null && now.port != port && !_stopped) _putDevice(now.change(port: port));
-      _use(device, wire, dialed: true);
+      if (now != null && !_stopped) {
+        _lastWay[device.id] = found.net;
+        final next = found.net == _tailnet
+            ? now.change(port: found.port)
+            : _alsoAt(now, found.said!)
+                .change(local: (address: found.address.address, port: found.port));
+        if (next.port != now.port || next.local != now.local || next.address != now.address) {
+          _putDevice(next);
+        }
+      }
+      _use(device, found.wire, found.net, dialed: true);
     } catch (e) {
       final failures = _failures[device.id] = (_failures[device.id] ?? 0) + 1;
       final int wait;
@@ -677,7 +979,24 @@ class SyncEngine {
       }
     } finally {
       _dialing.remove(device.id);
+      _callBack.remove(device.id);
     }
+  }
+
+  /// [device] with the address that it has in the other network.
+  Device _alsoAt(Device device, Map<String, Object?> hello) {
+    var now = device;
+    if (hello['tailnet'] case [final String address, final int port]) {
+      final bytes = InternetAddress.tryParse(address)?.rawAddress;
+      if (bytes != null && bytes.length == 4 && bytes[0] == 100 && bytes[1] & 0xC0 == 64) {
+        now = now.change(address: address, port: port);
+      }
+    }
+    if (hello['local'] case [final String address, final int port]
+        when InternetAddress.tryParse(address)?.type == InternetAddressType.IPv4) {
+      now = now.change(local: (address: address, port: port));
+    }
+    return now;
   }
 
   Future<void> _accept(Socket socket) async {
@@ -710,10 +1029,11 @@ class SyncEngine {
         // Works once.
         if (code != _code) throw const WireException('That code was used already.');
         _hideCode();
-        await _givePairing(wire, hello);
+        await _givePairing(wire, hello, _tailnet);
       } else {
         final device = _devices.firstWhere((d) => d.id == hello['id']);
-        _use(_updated(device, hello, socket.remoteAddress), wire, dialed: false);
+        _use(_updated(device, hello, socket.remoteAddress, _tailnet), wire, _tailnet,
+            dialed: false);
       }
     } catch (_) {
       await wire.flushed();
@@ -723,9 +1043,63 @@ class SyncEngine {
     }
   }
 
-  Device _updated(Device device, Map<String, Object?> hello, InternetAddress address) {
-    final now = device.change(
-        name: hello['name'] as String?, port: hello['port'] as int?, address: address.address);
+  /// The same where nothing is encrypted yet. Who calls is only known once it proved it.
+  Future<void> _acceptSealed(Socket socket) async {
+    if (!(_local?.contains(socket.remoteAddress) ?? false) || _answering >= 8) {
+      socket.destroy();
+      return;
+    }
+    _answering++;
+    final wire = Wire(socket);
+    try {
+      PairingCode? code;
+      Device? device;
+      final hello = await wire.answerSealed(_sodium, (purpose, proves) {
+        if (purpose == 'pairing') {
+          final slow = _slowCode;
+          if (_code == null || slow == null) {
+            throw const WireException('That code is no longer valid. Show a new one.');
+          }
+          if (!proves(slow.key)) {
+            if (++_tries >= _codeTries) _hideCode();
+            throw const WireException('That code is not right.');
+          }
+          code = _code;
+          // Works once.
+          _hideCode();
+          return slow.key;
+        }
+        device = _devices.where((d) => proves(d.key)).firstOrNull;
+        if (purpose != 'notes' || device == null) {
+          throw const WireException('The other device no longer knows this one. Pair them again.');
+        }
+        if (!_awake) throw const WireException(_sleeps);
+        return device!.key;
+      }, me: _meOn(_home), salt: _slowCode?.salt).timeout(const Duration(seconds: 15));
+      if (hello['id'] == book.me || device != null && hello['id'] != device!.id) {
+        throw const WireException('That is another device.');
+      }
+      if (code != null) {
+        await _givePairing(wire, hello, _home);
+      } else {
+        _use(_updated(device!, hello, socket.remoteAddress, _home), wire, _home, dialed: false);
+      }
+    } catch (_) {
+      await wire.flushed();
+      wire.close();
+    } finally {
+      _answering--;
+    }
+  }
+
+  Device _updated(
+      Device device, Map<String, Object?> hello, InternetAddress address, _Net net) {
+    final port = hello['port']! as int;
+    var now = _alsoAt(device, hello).change(name: hello['name'] as String?);
+    now = net == _tailnet
+        ? now.change(port: port, address: address.address)
+        : now.change(local: (address: address.address, port: port));
+    _lastWay[device.id] = net;
     _putDevice(now);
     return now;
   }
@@ -738,7 +1112,7 @@ class SyncEngine {
 
   bool _waits() => _links.values.any((link) => !link.session.joins);
 
-  void _use(Device device, Wire wire, {required bool dialed}) {
+  void _use(Device device, Wire wire, _Net net, {required bool dialed}) {
     if (_stopped || _devices.every((d) => d.id != device.id)) return wire.close();
     final old = _links[device.id];
     if (old != null) {
@@ -752,7 +1126,11 @@ class SyncEngine {
       old.close();
     }
     _problems.remove(device.id);
-    final link = _links[device.id] = _Link(this, device, wire, dialed: dialed);
+    if (net == _home && setup.mobile && !device.mobile && !_metHere) {
+      _metHere = true;
+      _nextLook = DateTime(0);
+    }
+    final link = _links[device.id] = _Link(this, device, wire, net, dialed: dialed);
     link.run();
     if (_resting) _beat();
     _tell();
@@ -778,13 +1156,30 @@ class SyncEngine {
   static List<int> _pairingKey(PairingCode code) =>
       Hmac(sha256, code.secret).convert(utf8.encode('tailleaf pairing')).bytes;
 
+  /// The same for a network that is not encrypted. Someone who pretends to be the other
+  /// device gets something to try all codes on, so each try has to take long.
+  static Future<Uint8List> _slowKey(Uint8List secret, Uint8List salt) => Isolate.run(() {
+        final sodium = loadSodium();
+        final key = sodium.crypto.pwhash.callRaw(
+          outLen: 32,
+          password: Int8List.sublistView(secret),
+          salt: salt,
+          opsLimit: 3,
+          memLimit: 64 << 20,
+          alg: CryptoPwhashAlgorithm.argon2id13,
+        );
+        final bytes = key.extractBytes();
+        key.dispose();
+        return bytes;
+      });
+
   /// Someone looks at the sync screen, so the network has to be ready.
   Future<void> openPairing() async {
     _pairing = true;
     while (_ticking) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
-    if (_server == null) _nextLook = DateTime(0);
+    if (!_listens || _home.server == null) _nextLook = DateTime(0);
     await _tick();
     _tell();
   }
@@ -792,17 +1187,24 @@ class SyncEngine {
   void closePairing() {
     _pairing = false;
     _hideCode();
-    if (_devices.isEmpty) _nextLook = DateTime(0);
+    _nextLook = DateTime(0);
   }
 
   /// Shows a code for another device to type in.
-  void showCode() {
-    if (_server == null) {
-      throw VaultException(_bindProblem ?? 'Tailscale is not connected on this device.');
-    }
+  Future<void> showCode() async {
+    if (!_listens) throw VaultException(_bindProblem ?? _noNetwork);
+    final net = _tailnet.server != null ? _tailnet : _home;
     final address =
-        setup.shownAddress == null ? _address! : InternetAddress(setup.shownAddress!);
-    _code = PairingCode.make(address, _place);
+        setup.shownAddress == null ? net.address! : InternetAddress(setup.shownAddress!);
+    final code = PairingCode.make(address, net.place);
+    ({Uint8List salt, List<int> key})? slow;
+    if (_home.server != null) {
+      final salt = randomBytes(16);
+      slow = (salt: salt, key: await _slowKey(code.secret, salt));
+      if (_stopped || !_pairing) return;
+    }
+    _slowCode = slow;
+    _code = code;
     _codeEnds = DateTime.now().add(_codeTime);
     _tries = 0;
     _tell();
@@ -811,31 +1213,43 @@ class SyncEngine {
   void _hideCode() {
     if (_code == null) return;
     _code = null;
+    _slowCode = null;
     _codeEnds = null;
     _tell();
   }
 
   void hideCode() => _hideCode();
 
-  Future<void> _givePairing(Wire wire, Map<String, Object?> hello) async {
+  static const _noNetwork =
+      'This device is in no network that Tailleaf may use. Connect Tailscale, or use this network.';
+
+  Future<void> _givePairing(Wire wire, Map<String, Object?> hello, _Net net) async {
     final key = randomBytes(32);
     // Saved first. If the answer gets lost, trying again replaces it.
-    _putDevice(_deviceFrom(hello, key, wire.socket.remoteAddress));
-    wire.send((values: {..._me, 'key': base64Encode(key)}, bytes: null));
+    _putDevice(_deviceFrom(hello, key, wire.socket.remoteAddress, net));
+    wire.send((values: {..._meOn(net), 'key': base64Encode(key)}, bytes: null));
     await wire.flushed();
     // The other side closes the connection when it has saved the key.
     await wire.read().timeout(const Duration(seconds: 5));
     wire.close();
   }
 
-  Device _deviceFrom(Map<String, Object?> hello, Uint8List key, InternetAddress address) => Device(
+  Device _deviceFrom(
+      Map<String, Object?> hello, Uint8List key, InternetAddress address, _Net net) {
+    final port = hello['port']! as int, isHome = net == _home;
+    return _alsoAt(
+      Device(
         id: hello['id']! as String,
         name: hello['name']! as String,
         mobile: hello['mobile']! as bool,
         key: key,
-        address: address.address,
-        port: hello['port']! as int,
-      );
+        address: isHome ? '' : address.address,
+        port: port,
+        local: isHome ? (address: address.address, port: port) : null,
+      ),
+      hello,
+    );
+  }
 
   Completer<Never>? _stopEntering;
 
@@ -850,28 +1264,27 @@ class SyncEngine {
   Future<String> enterCode(String text) async {
     final code = PairingCode.read(text);
     if (code == null) throw const VaultException('That is not a complete code.');
-    final mine = _address;
-    if (mine == null) throw const VaultException('Tailscale is not connected on this device.');
-    final address = code.address(mine);
-    if (address == mine && code.portStep == _place & 3 && _server != null) {
-      throw const VaultException('That is the code of this device. Type it on the other one.');
+    if (!_hasNetwork) throw const VaultException(_noNetwork);
+    for (final net in [_tailnet, _home]) {
+      if (net.server != null &&
+          code.address(net.address!) == net.address &&
+          code.portStep == net.place & 3) {
+        throw const VaultException('That is the code of this device. Type it on the other one.');
+      }
     }
     Wire? wire;
     final stop = _stopEntering = Completer<Never>()..future.ignore();
     Future<T> orStop<T>(Future<T> work) => Future.any([work, stop.future]);
     try {
-      final ports = [
-        for (final (place, port) in setup.ports.indexed)
-          if (place & 3 == code.portStep) port,
-      ];
-      final hello = {'for': 'pairing', ..._me};
-      final call = _call(address, ports, hello, _pairingKey(code), seconds: 8);
+      final call = _callWith(code, () => stop.isCompleted);
       call.then((found) {
         if (stop.isCompleted) found.wire.close();
       }).ignore();
-      wire = (await orStop(call)).wire;
+      final found = await orStop(call);
+      wire = found.wire;
       final answer = (await orStop(wire.read().timeout(const Duration(seconds: 8)))).values;
-      final device = _deviceFrom(answer, base64Decode(answer['key']! as String), address);
+      final device =
+          _deviceFrom(answer, base64Decode(answer['key']! as String), found.address, found.net);
       _links[device.id]?.close();
       _putDevice(device);
       wire.send((values: {'t': 'saved'}, bytes: null));
@@ -884,12 +1297,56 @@ class SyncEngine {
       throw VaultException(e.message);
     } on SocketException {
       throw const VaultException(
-          'The other device was not found. Check the code, and that Tailscale is connected on both.');
+          'The other device was not found. Check the code. Both devices need Tailscale, or both '
+          'have to be in the same network and use it.');
     } on TimeoutException {
       throw const VaultException('The other device did not answer. Try again.');
     } finally {
       wire?.close();
     }
+  }
+
+  /// Calls the device that shows [code]. The address in there is the one in the tailnet, if
+  /// that device has one. So at home everybody is asked first who shows a code.
+  Future<_Found> _callWith(PairingCode code, bool Function() isStopped) async {
+    (Object, StackTrace)? why;
+    final ports = [
+      for (final (place, port) in setup.ports.indexed)
+        if (place & 3 == code.portStep) port,
+    ];
+    Future<_Found?> attempt(_Net net, InternetAddress address, List<int> ports) async {
+      try {
+        return await _call(
+            net, address, ports, 'pairing',
+            (salt) {
+              if (net == _tailnet) return _pairingKey(code);
+              if (salt == null) throw const Refusal('That code is no longer valid. Show a new one.');
+              return _slowKey(code.secret, salt);
+            },
+            seconds: 8);
+      } catch (e, trace) {
+        if (why == null || e is Refusal) why = (e, trace);
+        return null;
+      }
+    }
+
+    if (_home.address case final mine?) {
+      final network = _local!;
+      final places = await search(network, setup.ports);
+      for (final place in places) {
+        if (isStopped()) break;
+        if (await attempt(_home, place.address, [place.port]) case final found?) return found;
+      }
+      final address = code.address(mine);
+      if (places.isEmpty && network.contains(address) && !isStopped()) {
+        if (await attempt(_home, address, ports) case final found?) return found;
+      }
+    }
+    if (_tailnet.address case final mine? when !isStopped()) {
+      if (await attempt(_tailnet, code.address(mine), ports) case final found?) return found;
+    }
+    if (why == null) throw const SocketException('Not found');
+    Error.throwWithStackTrace(why!.$1, why!.$2);
   }
 
   /// Ends the pairing. The notes stay on both devices.
@@ -900,18 +1357,49 @@ class SyncEngine {
     _problems.remove(id);
     _restingPhones.remove(id);
     _outdated.remove(id);
+    _lastWay.remove(id);
+    _callBack.remove(id);
     _links.remove(id)?.close();
     _tell();
   }
 }
 
+typedef _Found = ({
+  Wire wire,
+  InternetAddress address,
+  int port,
+  _Net net,
+  Map<String, Object?>? said,
+});
+
+/// A network that this device is in, and where it can be called there.
+class _Net {
+  InternetAddress? address;
+  ServerSocket? server;
+  Beacon? beacon;
+  String? problem;
+
+  /// The place of the port in use among [SyncSetup.ports].
+  int place = 0;
+
+  Future<void> close() async {
+    final old = server;
+    server = null;
+    problem = null;
+    beacon?.close();
+    beacon = null;
+    await old?.close();
+  }
+}
+
 /// A working connection to a paired device.
 class _Link {
-  _Link(this.engine, this.device, this.wire, {required this.dialed});
+  _Link(this.engine, this.device, this.wire, this.net, {required this.dialed});
 
   final SyncEngine engine;
   final Device device;
   final Wire wire;
+  final _Net net;
   final bool dialed;
 
   late final session = PeerSession(
@@ -926,6 +1414,8 @@ class _Link {
     onUnclaimed: engine._askForPictures,
     onProgress: _progress,
     onMet: _met,
+    onShare: engine.desk == null || !device.mobile ? null : engine._answerShare,
+    onShared: engine._tell,
     letters: engine.letters,
     onLetters: (box) => engine._gotLetters(box, device.id),
   );
@@ -982,6 +1472,9 @@ class _Link {
 
   void _met(bool stays) {
     _stays = stays;
+    if (engine.desk case final desk? when device.mobile && desk.shared.isNotEmpty) {
+      session.tellShared(desk.shared);
+    }
     if (device.mobile) return;
     if (stays ? engine._outdated.remove(device.id) : engine._outdated.add(device.id)) {
       engine._tell();

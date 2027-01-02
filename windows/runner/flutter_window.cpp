@@ -11,6 +11,8 @@
 #include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 
+#include "network.h"
+
 namespace {
 
 // What BitLocker says about the drive at |root|, such as "C:\\". 1 is on, 2 is
@@ -48,6 +50,12 @@ constexpr WPARAM kQuit = 1;
 
 // Brings work of another thread back to the one of the window.
 constexpr UINT kDoneMessage = WM_APP + 3;
+
+// An address of this computer came or went.
+constexpr UINT kNetworkMessage = WM_APP + 4;
+
+// The timer that waits until no more of these come.
+constexpr UINT_PTR kNetworkTimer = 2;
 
 // The timer of a window that starts hidden.
 constexpr UINT_PTR kNoIcon = 1;
@@ -112,6 +120,16 @@ bool FlutterWindow::OnCreate() {
     }
     if (call.method_name() == "show") {
       Open();
+      result->Success();
+      return;
+    }
+    if (call.method_name() == "networks") {
+      ReadNetworks(std::move(result));
+      return;
+    }
+    if (call.method_name() == "networkSettings") {
+      ::ShellExecuteW(nullptr, L"open", L"ms-settings:network-status", nullptr,
+                      nullptr, SW_SHOWNORMAL);
       result->Success();
       return;
     }
@@ -190,6 +208,35 @@ bool FlutterWindow::OnCreate() {
   flutter_controller_->ForceRedraw();
 
   return true;
+}
+
+void FlutterWindow::ReadNetworks(
+    std::shared_ptr<flutter::MethodResult<>> result) {
+  network::Watch(GetHandle(), kNetworkMessage);
+  std::thread([window = GetHandle(), result = std::move(result)] {
+    const bool com = SUCCEEDED(::CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    flutter::EncodableList list;
+    for (const auto& network : network::Read()) {
+      using Value = flutter::EncodableValue;
+      list.emplace_back(flutter::EncodableMap{
+          {Value("id"), Value(network.id)},
+          {Value("name"), Value(network.name)},
+          {Value("private"), Value(network.is_private)},
+          {Value("address"), Value(network.address)},
+          {Value("prefix"), Value(network.prefix)},
+      });
+    }
+    if (com) {
+      ::CoUninitialize();
+    }
+    auto* answer = new std::function<void()>([result, list = std::move(list)] {
+      result->Success(flutter::EncodableValue(list));
+    });
+    if (!::PostMessage(window, kDoneMessage, 0,
+                       reinterpret_cast<LPARAM>(answer))) {
+      delete answer;
+    }
+  }).detach();
 }
 
 void FlutterWindow::PreparePictures(
@@ -348,6 +395,18 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   if (message == kOpenMessage) {
     Open();
+    return 0;
+  }
+  // Several of these come together.
+  if (message == kNetworkMessage) {
+    ::SetTimer(hwnd, kNetworkTimer, 1000, nullptr);
+    return 0;
+  }
+  if (message == WM_TIMER && wparam == kNetworkTimer) {
+    ::KillTimer(hwnd, kNetworkTimer);
+    if (channel_ != nullptr) {
+      channel_->InvokeMethod("network", nullptr);
+    }
     return 0;
   }
   if (message == WM_TIMER && wparam == kNoIcon) {

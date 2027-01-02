@@ -5,16 +5,27 @@ import '../update/update_state.dart';
 class SyncState {
   const SyncState({
     this.network = true,
+    this.local,
+    this.usesLocal = false,
     this.devices = const [],
     this.code,
     this.codeEnds,
     this.problem,
     this.update,
     this.busy = false,
+    this.looksAround = false,
+    this.shared = const {},
   });
 
-  /// False if Tailscale is not connected on this device.
+  /// False if this device can reach no other: Tailscale is not connected, and the network
+  /// it is in is not used.
   final bool network;
+
+  /// The network without Tailscale that this device is in.
+  final LocalState? local;
+
+  /// Whether this device may use any such network, here or elsewhere.
+  final bool usesLocal;
   final List<DeviceState> devices;
 
   /// The code to type on the other device, while one is shown.
@@ -30,6 +41,12 @@ class SyncState {
   /// A phone whose app is closed exchanges something, so it must not fall asleep.
   final bool busy;
 
+  /// Sync needs to know which network this device is in, apart from Tailscale.
+  final bool looksAround;
+
+  /// The notes that other people can read in a browser.
+  final Set<String> shared;
+
   /// Whether a connected device has not said yet what it has.
   bool get comparing => devices.any((d) => d.comparing);
 
@@ -39,6 +56,20 @@ class SyncState {
 
   /// Notes still on their way.
   int get left => devices.fold(0, (sum, d) => sum + d.left);
+}
+
+class LocalState {
+  const LocalState({required this.name, required this.isPrivate, required this.allowed});
+
+  final String name;
+
+  /// Whether Windows lets other devices reach this one there.
+  final bool isPrivate;
+
+  /// The owner wants Tailleaf to use it.
+  final bool allowed;
+
+  bool get isUsed => isPrivate && allowed;
 }
 
 class DeviceState {

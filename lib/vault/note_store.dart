@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../sync/local_network.dart';
+import '../share/sharing.dart';
 import '../sync/sync_state.dart';
 import 'note_index.dart';
 import 'vault.dart';
@@ -127,6 +129,16 @@ abstract interface class SyncControl {
 
   /// The phone has another network now, or none.
   Future<void> networkChanged();
+
+  /// The networks that this device is in, apart from Tailscale.
+  Future<void> setNetworks(List<LocalNetwork> networks);
+
+  /// Whether sync may use the network that this device is in now without Tailscale.
+  Future<void> useNetwork(bool on);
+
+  /// Does something about the notes that other people may read, and says how things are
+  /// then. [path] is the note in question. On a phone the computer does it.
+  Future<Sharing> share(ShareStep step, {String? person, String? name, String? path});
 
   /// Syncs once while the app is not in front. Completes when that is done.
   Future<void> syncOnce();

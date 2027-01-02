@@ -9,6 +9,7 @@ import '../sync/sync_state.dart';
 import '../vault/note_store.dart';
 import '../vault/vault.dart';
 import 'dates.dart';
+import 'device.dart' show openNetworkSettings;
 
 /// Opens the sync screen and shows in one look whether notes arrive.
 class SyncButton extends StatelessWidget {
@@ -49,7 +50,7 @@ class SyncButton extends StatelessWidget {
     if (state.problem != null || state.devices.any((d) => d.problem != null)) {
       return 'sync has a problem';
     }
-    if (!state.network) return 'Tailscale is off';
+    if (!state.network) return state.usesLocal ? 'not in your network' : 'Tailscale is off';
     if (state.left > 0) return '${state.left} still to sync';
     if (state.comparing) return 'comparing';
     final connected = [for (final d in state.devices) if (d.connected) d.name];
@@ -62,7 +63,11 @@ class SyncButton extends StatelessWidget {
   static String summary(SyncState? state) {
     if (state == null || state.devices.isEmpty) return 'Sync with another device';
     if (state.problem != null) return state.problem!;
-    if (!state.network) return 'Sync is waiting: Tailscale is not connected';
+    if (!state.network) {
+      return state.usesLocal
+          ? 'Sync is waiting until this device is in your network again'
+          : 'Sync is waiting: Tailscale is not connected';
+    }
     if (state.left > 0) return 'Syncing: ${state.left} left';
     if (state.comparing) return 'Comparing notes';
     final connected = [for (final d in state.devices) if (d.connected) d.name];
@@ -191,14 +196,19 @@ class _SyncDialogState extends State<SyncDialog> {
               Text('Sync', style: Type.heading.copyWith(color: p.ink)),
               const SizedBox(height: 8),
               Text(
-                'Your notes go straight from one of your devices to the other over Tailscale. '
-                'Both have to be on at the same time.',
+                'Your notes go straight from one of your devices to the other. Both have to be on '
+                'at the same time.',
                 style: quiet,
               ),
               if (state != null && state.devices.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 for (final device in state.devices)
                   _DeviceRow(device: device, network: state.network, onRemove: () => _remove(device)),
+              ],
+              if (state?.local case final local?
+                  when state!.network || state.devices.isNotEmpty || local.allowed) ...[
+                const SizedBox(height: 12),
+                LocalRow(local: local, onChanged: (on) => _try(() => _sync.useNetwork(on))),
               ],
               const SizedBox(height: 20),
               ..._pairing(p, state, quiet),
@@ -226,11 +236,35 @@ class _SyncDialogState extends State<SyncDialog> {
   List<Widget> _pairing(Palette p, SyncState? state, TextStyle quiet) {
     if (state == null || !state.network && _busy) return [Text('One moment.', style: quiet)];
     if (!state.network) {
+      final local = state.local;
+      // The switch above says what is wrong.
+      if (local != null && local.allowed && !local.isPrivate) return const [];
       return [
         const Text('Tailscale is not connected', style: Type.strong),
         const SizedBox(height: 4),
-        Text('Open the Tailscale app on this device and connect. This screen notices by itself.',
-            style: quiet),
+        if (local == null)
+          Text(
+              'Open the Tailscale app on this device and connect, or join the Wi-Fi that your other '
+              'device is in. This screen notices by itself.',
+              style: quiet)
+        else ...[
+          Text(
+              'You do not need it if your other device is in the same network as this one: '
+              '${local.name}. Notes are encrypted on the way.',
+              style: quiet),
+          if (!local.allowed && state.devices.isEmpty) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton(
+                onPressed: _busy ? null : () => _try(() => _sync.useNetwork(true)),
+                child: const Text('Use this network'),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Text('To sync from anywhere, connect the Tailscale app.', style: quiet),
+        ],
       ];
     }
     if (state.code != null) {
@@ -327,6 +361,57 @@ class _SyncDialogState extends State<SyncDialog> {
         ],
       ),
     ];
+  }
+}
+
+/// The network that this device is in, and whether Tailleaf may use it without Tailscale.
+class LocalRow extends StatelessWidget {
+  const LocalRow({super.key, required this.local, required this.onChanged, this.title, this.about});
+
+  final LocalState local;
+  final String? title;
+  final String? about;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    final closed = local.allowed && !local.isPrivate;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        MergeSemantics(
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title ?? 'Use this network without Tailscale',
+                        style: Type.strong.copyWith(color: p.ink)),
+                    Text(
+                      closed
+                          ? '${local.name}: Windows calls this network public, so no other device '
+                              'can reach this one. If it is yours, make it a private network.'
+                          : about ?? '${local.name}. Notes are encrypted on the way.',
+                      style: Type.small.copyWith(color: closed ? p.warning : p.quiet),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Switch(value: local.allowed, onChanged: onChanged),
+            ],
+          ),
+        ),
+        if (closed)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: OutlinedButton(
+                onPressed: openNetworkSettings, child: Text('Open the Windows settings')),
+          ),
+      ],
+    );
   }
 }
 

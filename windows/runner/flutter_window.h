@@ -45,6 +45,10 @@ class FlutterWindow : public Win32Window {
       std::vector<std::wstring> paths, pictures::Bytes pasted,
       std::shared_ptr<flutter::MethodResult<>> result);
 
+  // Answers |result| with the networks that this computer is in, and from then on tells
+  // the app when that may have changed.
+  void ReadNetworks(std::shared_ptr<flutter::MethodResult<>> result);
+
   // Lets the app save first. The window closes when it says so.
   void AskToClose();
 

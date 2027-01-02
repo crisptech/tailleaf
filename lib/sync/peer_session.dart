@@ -36,6 +36,8 @@ class PeerSession {
     this.onUnclaimed,
     this.onProgress,
     this.onMet,
+    this.onShare,
+    this.onShared,
     LetterStore? letters,
     void Function(String box)? onLetters,
   }) {
@@ -100,6 +102,32 @@ class PeerSession {
   /// whose app is closed.
   final void Function(bool stays)? onMet;
 
+  /// A phone wants to share notes, which only a computer can. Gives the answer.
+  final Future<Map<String, Object?>> Function(Map<String, Object?> question)? onShare;
+
+  /// The computer said which notes others can read.
+  final void Function()? onShared;
+
+  /// Whether the other device is a computer that can share notes.
+  bool canShare = false;
+
+  /// The ids of the notes that it shares.
+  Set<String> shared = const {};
+
+  void tellShared(Set<String> notes) => _say('shared', {'notes': [...notes]});
+
+  final _asked = <int, Completer<Map<String, Object?>>>{};
+  int _questions = 0;
+
+  /// Asks the computer to share something.
+  Future<Map<String, Object?>> askToShare(Map<String, Object?> question) {
+    final n = _questions++, answer = _asked[n] = Completer();
+    _say('share', {'n': n, 'ask': question});
+    return answer.future
+        .timeout(const Duration(seconds: 10))
+        .whenComplete(() => _asked.remove(n));
+  }
+
   final _outgoing = <String>{};
   final _wanted = <String>{};
   final _waiting = <String>{};
@@ -129,6 +157,7 @@ class PeerSession {
       'dates': replica.book.isDated(device.id),
       'pictures': true,
       'stays': true,
+      if (onShare != null) 'shares': true,
       // Always, so that it says nothing about this device.
       if (letters != null) 'letters': true,
     });
@@ -150,6 +179,9 @@ class PeerSession {
 
   void close() {
     _closed = true;
+    for (final answer in _asked.values) {
+      if (!answer.isCompleted) answer.completeError(const SocketException.closed());
+    }
     _waiting.clear();
     _outgoing.clear();
     _wanted.clear();
@@ -317,7 +349,19 @@ class PeerSession {
         _notThere.clear();
         askForPictures(replica.vault.missingPictures());
         letters?.met(knows: values['letters'] == true);
+        canShare = values['shares'] == true;
         onMet?.call(values['stays'] == true);
+      case 'share' when onShare != null:
+        onShare!((values['ask']! as Map).cast())
+            .then((answer) => _say('share-answer', {'n': values['n'], 'answer': answer}));
+      case 'share-answer':
+        final answer = _asked[values['n']];
+        if (answer != null && !answer.isCompleted) {
+          answer.complete((values['answer']! as Map).cast());
+        }
+      case 'shared':
+        shared = {...(values['notes']! as List).cast<String>()};
+        onShared?.call();
       case 'dates':
         final changed = replica
             .takeDates([for (final v in values['notes']! as List) (v as List).cast<Object?>()]);

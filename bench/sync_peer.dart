@@ -5,10 +5,14 @@
 /// With the folder of an update in TAILLEAF_UPDATES it offers that to the phone.
 ///
 /// Shows a pairing code if no device is paired, then prints every change. Lines
-/// typed here: "w PATH TEXT" adds a line to a note, "q" ends it. "box WORD PIN" opens a
-/// private folder, or makes one, then "p TEXT" writes a note in it and "in PATH" moves
-/// one there. "d COUNT SECONDS" writes notes that far apart, and says how long each took
-/// until the phone confirmed that it has it.
+/// typed here: "w PATH TEXT" adds a line to a note ({now} becomes the time), "q" ends it.
+/// "box WORD PIN" opens a private folder, or makes one, then "p TEXT" writes a note in it
+/// and "in PATH" moves one there. "d COUNT SECONDS" writes notes that far apart, and says how long each took
+/// until the phone confirmed that it has it. "share NAME PATH" lets someone read a note in a
+/// browser and prints the link.
+///
+/// TAILLEAF_LAN, for example 192.168.1.5/24, is a network to use without Tailscale. ADDRESS
+/// is then "none" if there is to be no Tailscale.
 library;
 
 import 'dart:convert';
@@ -16,6 +20,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+import 'package:tailleaf/share/sharing.dart';
+import 'package:tailleaf/sync/local_network.dart';
 import 'package:tailleaf/sync/sync_engine.dart';
 import 'package:tailleaf/update/updater.dart';
 import 'package:tailleaf/update/version.dart';
@@ -30,6 +36,11 @@ Future<void> main(List<String> args) async {
   // ignore: avoid_print
   void say(String text) => print('${watch.elapsedMilliseconds.toString().padLeft(7)} ms  $text');
 
+  final local = switch (Platform.environment['TAILLEAF_LAN']?.split('/')) {
+    [final address, final prefix] => LocalNetwork(
+        id: 'test', name: 'Test network', address: address, prefix: int.parse(prefix)),
+    _ => null,
+  };
   final service = await VaultService.start(
     root: root,
     indexFile: p.join(data, 'index.db'),
@@ -38,7 +49,8 @@ Future<void> main(List<String> args) async {
       name: 'Test PC',
       mobile: false,
       boxes: p.join(data, 'boxes'),
-      address: args.elementAtOrNull(1),
+      address: args.elementAtOrNull(1) == 'none' ? '' : args.elementAtOrNull(1),
+      local: local,
       shownAddress: args.elementAtOrNull(2),
       update: updates == null
           ? null
@@ -64,6 +76,7 @@ Future<void> main(List<String> args) async {
   });
   await service.refresh();
   await show();
+  if (local != null && !(sync.state?.local?.allowed ?? false)) await sync.useNetwork(true);
   await sync.openPairing();
   if (sync.state!.devices.isEmpty) {
     await sync.showCode();
@@ -121,6 +134,13 @@ Future<void> main(List<String> args) async {
         await sync.lettersChanged();
         say('private folder open');
         continue;
+      case ['share', final name, ...final path]:
+        final sharing = await sync.share(ShareStep.add, name: name, path: path.join(' '));
+        final code = sharing.people.firstWhere((p) => p.name == name).code;
+        for (final link in sharing.links) {
+          say('link ${link.address}/open/$code');
+        }
+        continue;
       case ['p', ...final words]:
         final note = await box!.create(words.join(' '));
         say('private note "${note.path}" written');
@@ -135,7 +155,7 @@ Future<void> main(List<String> args) async {
     if (parts.first != 'w' || parts.length < 3) continue;
     final note = await service.open(parts[1]);
     say('saving');
-    await service.save(note, '${note.content.text}\n${parts.skip(2).join(' ')}');
+    await service.save(note, '${note.content.text}\n${parts.skip(2).join(' ').replaceAll('{now}', 'at${DateTime.now().millisecondsSinceEpoch}')}');
     say('saved');
   }
   await box?.stop();

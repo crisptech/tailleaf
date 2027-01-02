@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tailleaf/app/sync_dialog.dart';
 import 'package:tailleaf/design/theme.dart';
+import 'package:tailleaf/share/sharing.dart';
+import 'package:tailleaf/sync/local_network.dart';
 import 'package:tailleaf/sync/sync_state.dart';
 import 'package:tailleaf/vault/note_store.dart';
 import 'package:tailleaf/vault/vault.dart';
@@ -28,6 +30,21 @@ class FakeSync implements SyncControl {
   bool? staying;
   @override
   Future<void> networkChanged() async => calls.add('network');
+  @override
+  Future<void> setNetworks(List<LocalNetwork> networks) async => this.networks = networks;
+  List<LocalNetwork>? networks;
+  @override
+  Future<void> useNetwork(bool on) async {
+    calls.add('use $on');
+    final local = state!.local!;
+    put(SyncState(
+        network: on && local.isPrivate,
+        local: LocalState(name: local.name, isPrivate: local.isPrivate, allowed: on)));
+  }
+
+  @override
+  Future<Sharing> share(ShareStep step, {String? person, String? name, String? path}) async =>
+      const Sharing();
   @override
   Future<void> syncOnce() async => calls.add('once');
   @override
@@ -190,6 +207,38 @@ void main() {
     expect(find.text('Show a code'), findsNothing);
   });
 
+  testWidgets('offers the network without Tailscale', (tester) async {
+    for (final size in [const Size(1100, 700), const Size(320, 480)]) {
+      await tester.pumpWidget(const SizedBox());
+      await start(tester, size);
+      sync.put(const SyncState(
+          network: false, local: LocalState(name: 'Home 5G', isPrivate: true, allowed: false)));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Home 5G'), findsOneWidget);
+      await tester.ensureVisible(find.text('Use this network'));
+      await tester.tap(find.text('Use this network'));
+      await tester.pumpAndSettle();
+      expect(sync.calls, contains('use true'));
+      expect(find.text('Show a code'), findsOneWidget);
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+      await tester.ensureVisible(find.byType(Switch));
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      expect(sync.calls, contains('use false'));
+      expect(find.text('Show a code'), findsNothing);
+    }
+  });
+
+  testWidgets('says why a public network cannot be used', (tester) async {
+    await start(tester, const Size(400, 700));
+    sync.put(const SyncState(
+        network: false, local: LocalState(name: 'Cafe', isPrivate: false, allowed: true)));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Windows calls this network public'), findsOneWidget);
+    expect(find.text('Open the Windows settings'), findsOneWidget);
+    expect(find.text('Show a code'), findsNothing);
+  });
+
   test('one line sums it up', () {
     expect(SyncButton.summary(const SyncState()), 'Sync with another device');
     expect(SyncButton.summary(const SyncState(devices: [phone])), 'In sync with Phone');
@@ -202,6 +251,9 @@ void main() {
     expect(SyncButton.words(const SyncState(devices: [early])), 'comparing');
     expect(SyncButton.summary(const SyncState(devices: [early])), 'Comparing notes');
     expect(SyncButton.words(const SyncState(network: false, devices: [phone])), 'Tailscale is off');
+    const out = SyncState(network: false, usesLocal: true, devices: [phone]);
+    expect(SyncButton.words(out), 'not in your network');
+    expect(SyncButton.summary(out), contains('until this device is in your network again'));
     const away = DeviceState(id: 'x', name: 'Laptop', mobile: false, connected: false, left: 0);
     expect(SyncButton.words(const SyncState(devices: [away])), 'not connected');
     expect(SyncButton.words(const SyncState(devices: [phone, away])), 'in sync with Phone');

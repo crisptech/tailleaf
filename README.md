@@ -1,6 +1,6 @@
 # Tailleaf
 
-Notes that sync straight between your Windows PC and your Android phone over your own
+Notes that sync straight between your Windows PC and your Android phone, in your own Wi-Fi or over your
 Tailscale network. No cloud and no account.
 
 **Status: test version. Everything planned for version 1 is there, and it has not been used on real
@@ -14,6 +14,7 @@ phones for long yet. Keep a copy of notes that matter.**
   there.
 - The phone also syncs while the app is closed, about every 15 minutes, or at once if you let it
   [stay connected](#stay-connected).
+- [Share a note](#share-a-note) with someone who has no Tailleaf. They read it in a browser.
 - Notes changed on both devices while they were apart are joined. If both changed the same words, both
   versions stay in the note, and the second one says which device it came from.
 - Notes look finished while you write them: headings, bold, lists, tick boxes, quotes and code, without
@@ -61,8 +62,8 @@ phones for long yet. Keep a copy of notes that matter.**
 - Windows 10 or 11: run `Tailleaf-<version>-setup.exe`. It needs no administrator. Windows may warn
   about an unknown publisher, because the installer is not signed.
 - Android 7 or later, 64-bit: open `Tailleaf-<version>.apk` on the phone and allow the installation.
-- [Tailscale](https://tailscale.com) on both, signed in to the same network. Without it the app works
-  too, but nothing syncs.
+- To sync away from home, [Tailscale](https://tailscale.com) on both, signed in to the same network. If your devices
+  are in the same Wi-Fi or network, you [do not need it](#without-tailscale).
 
 ### Updates
 
@@ -88,12 +89,64 @@ Tailleaf is not affiliated with or endorsed by Tailscale.
 
 ## Pair two devices
 
-1. Connect Tailscale on both.
-2. On one device, press the devices button below the note list, then **Show a code**.
+1. Connect Tailscale on both. Or have both in the same Wi-Fi, press the devices button below the note list on each, and
+   then **Use this network**.
+2. On one device, press the devices button, then **Show a code**.
 3. On the other, press the same button, then **Enter a code**, and type it.
 
 That is needed once. The line below the notes then says whether the devices are in sync. More devices can be added
 the same way; pair each one with each other one.
+
+## Without Tailscale
+
+If your devices are in the same Wi-Fi or network, they can sync without Tailscale: notes, pictures, the private folder,
+[Stay connected](#stay-connected) and updates from the computer.
+
+- It is off until you press **Use this network** on both devices. Devices that are paired already stay paired.
+- Away from home the devices wait, and go on when they are back. With Tailscale connected as well, they sync everywhere.
+- Everything is encrypted, with new keys for each connection. The code makes sure that nobody in the network gets in between.
+- All devices need version 0.12.0 or later for this.
+- **Windows** asks once whether Tailleaf may be reached in private networks. Allow it. Windows also has to call the network
+  "private". If it says "public", Tailleaf tells you, with a button to the right page of the Windows settings.
+- Guest Wi-Fi often keeps devices apart. Then it cannot work.
+- Each new network of a computer has to be allowed once. Tailleaf listens in no other.
+
+## Share a note
+
+The button with two people above a note lets others read it in a browser, on an iPhone too. They need no Tailleaf.
+
+1. Type a name and press **Share with them**. You get a link.
+2. Send it. Whoever opens it first and presses **Open** can read the note in that browser from then on. A link works once, and
+   for 7 days. For a second device of the same person, make a **New link**.
+3. The page follows your changes within about 3 seconds while it is open. Nobody can change anything there.
+
+**Settings, People** shows who reads what. **Remove** works at once. From the phone you can share too, while it is connected to
+your computer.
+
+- Your computer shows the page. So it has to be on, and encrypted notes have to be unlocked there.
+- Each person sees only the notes you picked for them. A link to another note is only a link if they may read that one too.
+- Notes in the private folder cannot be shared. Moving a shared note there, or deleting it, ends the sharing.
+- What someone has read, they can copy.
+- **In the same Wi-Fi:** they need nothing but the link. That page is **not encrypted**, because browsers warn of pages
+  that encrypt without a public address. Someone else in your Wi-Fi with the right tools could read it along. Syncing between your own
+  devices is always encrypted.
+- If your router gives the computer another address, send a new link. A fixed address in the router prevents that.
+- **From anywhere:** the other person needs Tailscale, and you have to
+  [share your computer](https://tailscale.com/docs/features/sharing) with them there. This way is encrypted.
+
+Sharing your computer in Tailscale lets that person try every open port of it. To limit them to the page, put this into the
+[policy file](https://tailscale.com/docs/reference/syntax/policy-file) of your Tailscale network, in place of the rule that
+allows everything:
+
+```json
+"grants": [
+  { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
+  { "src": ["autogroup:shared"], "dst": ["*"], "ip": ["tcp:47880", "tcp:18880", "tcp:25770", "tcp:39570"] }
+]
+```
+
+Tailleaf uses the first of these four ports that is free. If you have rules of your own, keep them and make sure that none
+begins with `"src": ["*"]`, because that includes people you share with.
 
 ## Pictures
 
@@ -262,9 +315,13 @@ signature proves that it came from somebody with the key. The encryption is the 
   the word "Tailleaf", nothing about you or your notes. **Settings, Update by itself** switches it off. **Check now** there asks once.
 - Without that question it talks to your paired devices only. [Measured](docs/bench/README.md) for 10 minutes
   on Windows while it synced: 0 connections outside the Tailscale network.
-- It listens only on the Tailscale address, and only if a device is paired or the pairing screen is open.
-- Tailscale encrypts the connection. On top of that, paired devices prove to each other with a secret
-  key who they are, so other computers in the same Tailscale network cannot read notes.
+- It listens only on the Tailscale address and in networks that you allowed, and only if a device is paired, the pairing
+  screen is open or a note is shared.
+- To find each other in such a network, devices ask all others in it. Question and answer name nobody: only a paired
+  device can tell who it is.
+- Tailscale encrypts the connection, and without it Tailleaf does. On top of that, paired devices prove to each other with a secret
+  key who they are, so other computers in the same network cannot read notes.
+- People you share a note with see that note in a browser and nothing else. Your computer keeps no password of theirs.
 - The notes on the disk are readable files unless you [encrypt them](#encrypted-notes). Phones encrypt their
   storage. The settings on Windows say whether the drive is encrypted.
 - Android does not copy the notes into its cloud backup.

@@ -246,6 +246,47 @@ the same PC, so the delay of a real network comes on top.
   does not. The keyboard on the screen is not there yet at that moment.
 - Not measured: a real phone, its battery, and a real network.
 
+## Without Tailscale, 2027-01-02
+
+Two complete apps without screens on one computer, over its loopback, so the delay of a real network comes on top. Six rounds for each
+connection, in turns (`bench/home_network.dart`, raw numbers in `bench/results/2027-01-02-home-network-windows.jsonl`). The new connection
+encrypts by itself, over Tailscale that is the work of Tailscale.
+
+| Median of 6 rounds | New connection | As over Tailscale |
+|---|---|---|
+| First sync of 1,000 notes | 6.2 s | 6.6 s |
+| Edit until it is a file on the other device, median of 30 | 13 ms | 13 ms |
+| The same, 95th percentile | 26 ms | 23 ms |
+
+- The times of the first sync went from 5.4 to 12.8 s, because other programs were running. So the difference means "about the same".
+- Android 16 emulator without Tailscale: 30 notes until the phone confirmed each, 24 ms median, 94 ms 95th percentile, 235 ms longest.
+  App closed and phone in deep sleep, 20 notes: 20 ms median, 36 ms longest.
+- The same phone at rest for 30 minutes, connected without Tailscale: 0.03 s of processor time (0.26 s in 0.11.0), awake for it 0 s, memory (PSS)
+  80 MB. A note after that arrived in 38 ms (median of 5).
+- Wi-Fi off and on again: connected 4.4 s after the phone had an address.
+- Listening in on the connection while pairing and syncing: no word of a note, no name, no key and no code in what was sent. Of ten ways
+  to change, repeat, hold back or cut messages, none got through, and both devices ended up the same. The same with six random orders,
+  60 attacks: the devices were connected again at most 13 s after the last one.
+- 36 random runs over both networks, with devices that get new addresses, leave the house, sleep, restart and are killed: 1,282 words,
+  0 lost (`test/sync/local_random_test.dart`).
+- 0.11.0 and this version, each as the computer and as the phone, over the connection of Tailscale: 774 words, 0 lost. After updating both, still paired,
+  0 lost.
+- Neither of the new things used, 1,000 notes, 10 starts in turns with 0.11.0: note on screen after 400 ms against 399.5 ms, memory 134 MB in
+  both (private bytes), no open port in either. The PC was busier than in the older tables.
+- Not measured: a real Wi-Fi and a real phone.
+
+## Shared notes, 2027-01-02
+
+| Measurement | Result |
+|---|---|
+| Page of a note with 100 KB, 360 requests | 10 ms median of the medians, 239 ms longest |
+| A change until an open page shows it, 30 changes | 30 of 30, 1.7 s median, 2.8 s longest |
+| 200 senseless connections at once | no save of a note took 1 s |
+
+- 20,000 made-up notes full of HTML and script: none of it got into a page as more than text.
+- Other notes, notes of other people, deleted ones, strange paths and used codes: all refused.
+- Looked at in a browser at the size of a phone and of a desktop, light, dark and with text at 200%. Not tried: a real iPhone.
+
 ## Links and tags, 2027-01-01
 
 Windows, release build, 10,000 made-up notes with three links and two tags each, and one note that all others link to. In ms,

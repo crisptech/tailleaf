@@ -22,6 +22,7 @@ import 'notes_model.dart';
 import 'private.dart';
 import 'settings.dart';
 import 'settings_dialog.dart';
+import 'share_dialog.dart';
 import 'sync_dialog.dart';
 import 'trash_dialog.dart';
 import 'tray.dart';
@@ -182,7 +183,14 @@ class _TailleafAppState extends State<TailleafApp> {
       onScreenOff: _private.close,
       onSync: _syncHidden,
       onStopSync: () => _model?.sync?.stopOnce(),
-      onNetwork: () => _model?.sync?.networkChanged(),
+      onNetwork: () async {
+        try {
+          await _tellNetworks();
+          await _model?.sync?.networkChanged();
+        } on VaultException {
+          // The notes were closed meanwhile.
+        }
+      },
       onStayOff: () => _settings.stayConnected = false,
     );
     _settings.addListener(_planSync);
@@ -210,9 +218,31 @@ class _TailleafAppState extends State<TailleafApp> {
     // Without a passphrase nothing can be read, and so nothing be synced.
     if (_inFront || _isAway && !_veiled || !_settings.syncClosed) return;
     try {
+      await _tellNetworks();
       await _model?.sync?.syncOnce();
     } on VaultException {
       // Sync could not start, for example because the folder is gone.
+    }
+  }
+
+  /// Tells sync which networks there are, if it wants to know.
+  Future<void> _tellNetworks() async {
+    final sync = _model?.sync;
+    if (sync == null || !(sync.state?.looksAround ?? false)) return;
+    final networks = await device.networks();
+    if (_model?.sync != sync) return;
+    await sync.setNetworks(networks);
+  }
+
+  /// For which notes it was told already.
+  NotesModel? _looking;
+
+  void _lookAround(SyncState state) {
+    if (!state.looksAround) {
+      _looking = null;
+    } else if (_looking != _model) {
+      _looking = _model;
+      _tellNetworks().ignore();
     }
   }
 
@@ -287,6 +317,7 @@ class _TailleafAppState extends State<TailleafApp> {
     _left = null;
     _private.back();
     _model?.sync?.wake();
+    _tellNetworks().ignore();
     _stayAgain();
     _noAnswer?.cancel();
     if (_installing != null) {
@@ -359,7 +390,10 @@ class _TailleafAppState extends State<TailleafApp> {
       _tellLockable();
       _private.follow(model);
       unawaited(_syncStates?.cancel());
-      _syncStates = model.sync?.states.listen((_) => _planSync());
+      _syncStates = model.sync?.states.listen((state) {
+        _planSync();
+        _lookAround(state);
+      });
       await model.start(lastOpen: last);
       // Known already if the notes were locked in between.
       if (_wantsStay != null) model.sync?.stay(_stays).ignore();
@@ -377,6 +411,7 @@ class _TailleafAppState extends State<TailleafApp> {
       _wantsNote = false;
       if (!mounted) return;
       _planSync();
+      if (model.sync?.state case final state?) _lookAround(state);
       _tray.follow(model.sync);
       _auto.follow(model.sync);
     } on VaultLocked {
@@ -637,6 +672,18 @@ class _TailleafAppState extends State<TailleafApp> {
         builder: (context) => SyncDialog(sync: _model!.sync!),
       );
 
+  void _openShare([String? path]) {
+    final model = _model!;
+    showDialog<void>(
+      context: _navigator.currentContext!,
+      builder: (context) => ShareDialog(
+        sync: model.sync!,
+        path: path,
+        title: model.notes.where((n) => n.path == path).firstOrNull?.title ?? path ?? '',
+      ),
+    );
+  }
+
   void _openSettings() => showDialog<void>(
         context: _navigator.currentContext!,
         // On a narrow screen the settings fill all of it.
@@ -659,6 +706,12 @@ class _TailleafAppState extends State<TailleafApp> {
             Navigator.of(context).pop();
             _openPrivate(PrivateStep.make);
           },
+          onPeople: _model?.sync == null
+              ? null
+              : () {
+                  Navigator.of(context).pop();
+                  _openShare();
+                },
           onFolder: (folder) {
             Navigator.of(context).pop();
             _useFolder(folder);
@@ -796,6 +849,7 @@ class _TailleafAppState extends State<TailleafApp> {
                 model: model,
                 onSettings: _openSettings,
                 onSync: model.sync == null ? null : _openSync,
+                onShare: model.sync == null ? null : _openShare,
                 onLock: model.isSealed ? () => _lock(byHand: true) : null,
                 onUpdate: _update,
                 newNote: _newNotes,

@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Only to reach your own devices over Tailscale. -->
+    <!-- Only to reach your own devices, over Tailscale or in the same network. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- To update itself with a version from a paired device. Android still asks. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>

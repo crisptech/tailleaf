@@ -208,6 +208,7 @@ class NoteListPane extends StatelessWidget {
           note: note,
           now: now,
           selected: note.path == model.session?.note?.path,
+          shared: model.shared.contains(note.path),
           onOpen: () => onOpen(note.path),
           onDelete: () => model.delete(note.path),
         );
@@ -346,6 +347,7 @@ class _NoteRow extends StatefulWidget {
     required this.note,
     required this.now,
     required this.selected,
+    required this.shared,
     required this.onOpen,
     required this.onDelete,
   });
@@ -353,6 +355,9 @@ class _NoteRow extends StatefulWidget {
   final NoteSummary note;
   final DateTime now;
   final bool selected;
+
+  /// Other people can read it.
+  final bool shared;
   final VoidCallback onOpen;
   final VoidCallback onDelete;
 
@@ -427,6 +432,10 @@ class _NoteRowState extends State<_NoteRow> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    if (widget.shared) ...[
+                      Icon(Icons.people_outline, size: 16, color: p.quiet, semanticLabel: 'Shared'),
+                      const SizedBox(width: 6),
+                    ],
                     Text(
                       shortDate(context, note.modified, now),
                       style: Type.small.copyWith(color: p.quiet),

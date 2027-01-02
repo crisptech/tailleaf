@@ -29,7 +29,11 @@ class SettingsDialog extends StatelessWidget {
     this.onLock,
     this.onEncryption,
     this.onPrivate,
+    this.onPeople,
   });
+
+  /// Shows who may read notes in a browser.
+  final VoidCallback? onPeople;
 
   /// Makes a private folder. The same is shown whether there are any or not.
   final VoidCallback? onPrivate;
@@ -209,6 +213,18 @@ class SettingsDialog extends StatelessWidget {
                   onPressed: onPrivate,
                   child: const Text('Make a private folder'),
                 ),
+              ],
+              if (onPeople != null) ...[
+                const SizedBox(height: 24),
+                const Text('Shared notes', style: Type.strong),
+                const SizedBox(height: 4),
+                Text(
+                  'Let other people read notes you pick, in a browser. To share one, open '
+                  'it and press the button with two people.',
+                  style: Type.small.copyWith(color: p.quiet),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton(onPressed: onPeople, child: const Text('People')),
               ],
               if (Platform.isWindows) ...[
                 const SizedBox(height: 24),

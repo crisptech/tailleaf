@@ -182,3 +182,13 @@ abstract final class TagQuery {
   static String complete(String query, String tag) =>
       '${query.substring(0, query.lastIndexOf('#'))}#$tag ';
 }
+
+/// [address] if it leads to a web page or a mailbox, otherwise null.
+Uri? webAddress(String address) {
+  final uri = Uri.tryParse(address.startsWith('www.') ? 'https://$address' : address);
+  return switch (uri?.scheme) {
+    'http' || 'https' when uri!.host.isNotEmpty => uri,
+    'mailto' when uri!.path.isNotEmpty => uri,
+    _ => null,
+  };
+}

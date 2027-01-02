@@ -26,7 +26,11 @@ class HomeScreen extends StatefulWidget {
     this.newNote,
     this.onSearch,
     this.onMove,
+    this.onShare,
   });
+
+  /// Lets the owner choose who may read the note at a path.
+  final ValueChanged<String>? onShare;
 
   /// Gets every search that was finished with Enter.
   final ValueChanged<String>? onSearch;
@@ -262,6 +266,7 @@ class _HomeScreenState extends State<HomeScreen> {
         back: back,
         isPrivate: widget.isPrivate,
         onOpenLink: _openLink,
+        onShare: widget.onShare,
       );
 }
 
@@ -275,7 +280,10 @@ class EditorPane extends StatefulWidget {
     required this.back,
     required this.onOpenLink,
     this.isPrivate = false,
+    this.onShare,
   });
+
+  final ValueChanged<String>? onShare;
 
   final bool isPrivate;
 
@@ -385,6 +393,13 @@ class _EditorPaneState extends State<EditorPane> {
                         model.showMarks ? 'Hide Markdown' : 'Show Markdown', 'Ctrl+/'),
                     icon: const Icon(Icons.code),
                   ),
+                  if ((path, widget.onShare) case (final path?, final onShare?))
+                    IconButton(
+                      onPressed: () => onShare(path),
+                      color: model.shared.contains(path) ? p.accent : null,
+                      tooltip: model.shared.contains(path) ? 'Shared with others' : 'Share note',
+                      icon: const Icon(Icons.people_outline),
+                    ),
                   if (path != null)
                     IconButton(
                       onPressed: () => model.delete(path),

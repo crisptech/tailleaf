@@ -1,8 +1,6 @@
-import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:path/path.dart' as p;
 import 'package:tailleaf/vault/vault_service.dart';
 
 import 'apps.dart';
@@ -44,12 +42,6 @@ void main() {
       }
       words.add(word);
     }
-
-    Map<String, String> notes(String name) => {
-          for (final file in Directory(p.join(apps.home.path, name)).listSync(recursive: true))
-            if (file is File && file.path.endsWith('.md') && !file.path.contains('.trash'))
-              p.relative(file.path, from: p.join(apps.home.path, name)): file.readAsStringSync(),
-        };
 
     for (var round = 0; round < rounds; round++) {
       for (var i = 0; i < 60; i++) {
@@ -95,12 +87,7 @@ void main() {
       await phone.sync!.wake();
       await phone.sync!.rest();
       await phone.sync!.networkChanged();
-      await apps.until(() {
-        final here = notes('Phone'), there = notes('PC');
-        return here.length == there.length &&
-            here.entries.every((e) => there[e.key] == e.value) &&
-            words.every((w) => here.values.any((text) => RegExp('$w\\b').hasMatch(text)));
-      }, 'the same on both, with all ${words.length} words', seconds: 40);
+      await apps.until(() => apps.same('Phone', 'PC', words), 'the same on both, with all ${words.length} words', seconds: 40);
       await apps.until(() => !phone.sync!.state!.busy, 'quiet', seconds: 30);
       expect(phone.sync!.state!.computerConnected, isTrue);
     }

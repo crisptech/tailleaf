@@ -126,6 +126,8 @@ class Vault {
 
   List<NoteSummary> list() => _index.all();
 
+  NoteSummary? summary(String path) => _index.summary(path);
+
   List<NoteSummary> search(String query) => _index.search(query);
 
   /// The notes that link to the one at [path].
