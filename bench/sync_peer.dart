@@ -7,13 +7,15 @@
 /// Shows a pairing code if no device is paired, then prints every change. Lines
 /// typed here: "w PATH TEXT" adds a line to a note, "q" ends it. "box WORD PIN" opens a
 /// private folder, or makes one, then "p TEXT" writes a note in it and "in PATH" moves
-/// one there.
+/// one there. "d COUNT SECONDS" writes notes that far apart, and says how long each took
+/// until the phone confirmed that it has it.
 library;
 
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
 import 'package:tailleaf/sync/sync_engine.dart';
 import 'package:tailleaf/update/updater.dart';
 import 'package:tailleaf/update/version.dart';
@@ -78,6 +80,29 @@ Future<void> main(List<String> args) async {
     if (line == 'q') break;
     final parts = line.split(' ');
     switch (parts) {
+      case ['d', final count, final seconds]:
+        final book = sqlite3.open(p.join(data, 'sync.db'), mode: OpenMode.readOnly);
+        final times = <int>[];
+        for (var i = 0; i < int.parse(count); i++) {
+          final note = await service.create('Delay $i, written at ${DateTime.now()}');
+          final since = Stopwatch()..start();
+          bool there() => book.select(
+                'SELECT 1 FROM notes n JOIN bases b ON b.note = n.id AND b.sure = 1 '
+                'AND b.hash = n.hash WHERE n.path = ?',
+                [note.path],
+              ).isNotEmpty;
+          while (!there() && since.elapsed < const Duration(seconds: 60)) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          times.add(since.elapsedMilliseconds);
+          say('delay $i: ${times.last} ms');
+          await Future<void>.delayed(Duration(seconds: int.parse(seconds)));
+        }
+        book.close();
+        times.sort();
+        say('delays of $count: median ${times[times.length ~/ 2]} ms, '
+            '95% ${times[(times.length * 0.95).ceil() - 1]} ms, longest ${times.last} ms');
+        continue;
       case ['box', final word, final pin]:
         var ids = await BoxService.find(boxes, word);
         if (ids.isEmpty) {

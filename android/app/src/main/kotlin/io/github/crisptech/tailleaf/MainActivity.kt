@@ -37,6 +37,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
+        // Android also says so if the app was left without an answer, with no results.
+        if (requestCode != StayService.QUESTION) {
+            return super.onRequestPermissionsResult(requestCode, permissions, results)
+        }
+        if (results.isNotEmpty()) StayService.answered(this)
+    }
+
     @Deprecated("Flutter's activity has no newer way")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == AppUpdate.QUESTION) return AppUpdate.answered(this)

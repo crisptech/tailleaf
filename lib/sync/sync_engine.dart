@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -30,6 +31,7 @@ class SyncSetup {
     this.update,
     this.boxes,
     this.asleep = false,
+    this.heartbeat = const Duration(minutes: 5),
   });
 
   final String bookFile;
@@ -62,6 +64,9 @@ class SyncSetup {
   /// Nobody looks at the app, so sync begins with [SyncEngine.wake] or
   /// [SyncEngine.syncOnce].
   final bool asleep;
+
+  /// How often a computer asks a phone whose app is closed whether it is still there.
+  final Duration heartbeat;
 }
 
 /// Finds the paired devices, keeps connections to them and pairs new ones.
@@ -81,13 +86,16 @@ class SyncEngine {
     _devices = book.devices();
     if (setup.update case final update?) updater = Updater(update, onChange: _tell);
     _tick();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    _beat();
   }
 
   static const _silence = Duration(seconds: 12);
   static const _dead = Duration(seconds: 30);
   static const _codeTime = Duration(minutes: 10);
   static const _codeTries = 5;
+
+  /// What a phone answers that does not rest any more.
+  static const _sleeps = 'This phone is not connected now.';
 
   final Vault vault;
   final SyncSetup setup;
@@ -120,7 +128,22 @@ class SyncEngine {
   late final Replica replica;
   Updater? updater;
   DateTime _nextVersionLook = DateTime(0);
-  late final Timer _timer;
+
+  /// Null while a phone rests and there is nothing to do.
+  Timer? _timer;
+
+  void _beat() {
+    if (_stopped || _timer != null) return;
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    // At once, because the phone may fall asleep again any moment.
+    if (_resting) onState(state);
+  }
+
+  /// Phones that want to stay connected while their app is closed. Only these are called.
+  late final Set<String> _restingPhones = book.resting();
+
+  /// Computers whose version does not know phones that rest.
+  final _outdated = <String>{};
   late List<Device> _devices;
 
   final _links = <String, _Link>{};
@@ -141,6 +164,7 @@ class SyncEngine {
   late bool _awake = !setup.asleep;
   bool _stopped = false;
   bool _ticking = false;
+  DateTime _lastTick = DateTime.now();
 
   PairingCode? _code;
   DateTime? _codeEnds;
@@ -161,6 +185,7 @@ class SyncEngine {
         code: _code?.toString(),
         codeEnds: _codeEnds,
         update: updater?.state,
+        busy: _resting && _timer != null,
         devices: [
           for (final d in _devices)
             DeviceState(
@@ -172,6 +197,7 @@ class SyncEngine {
               comparing: !(_links[d.id]?.session.compared ?? true),
               seen: d.seen,
               problem: _links[d.id]?.session.problem ?? _problems[d.id],
+              outdated: _outdated.contains(d.id),
             ),
         ],
       );
@@ -282,7 +308,8 @@ class SyncEngine {
     if (_ticking || _stopped || !_awake) return;
     _ticking = true;
     try {
-      if (_once == null) {
+      _noticeSleep();
+      if (_once == null && !_resting) {
         if (updater != null && DateTime.now().isAfter(_nextVersionLook)) {
           _nextVersionLook = DateTime.now().add(const Duration(seconds: 10));
           unawaited(updater!.look());
@@ -304,14 +331,129 @@ class SyncEngine {
       for (final device in _devices) {
         // A phone calls as soon as the app is open there. Calling it all the
         // time would only empty its battery.
-        if (device.mobile && !setup.mobile) continue;
+        if (device.mobile && !setup.mobile && !_restingPhones.contains(device.id)) continue;
+        if (_resting && _once == null && !_mayCall(device)) continue;
         if (_links.containsKey(device.id) || _dialing.contains(device.id)) continue;
         if (_address == null || now.isBefore(_nextDial[device.id] ?? now)) continue;
         unawaited(_dial(device));
       }
+      _settle();
     } finally {
       _ticking = false;
     }
+  }
+
+  /// This computer was asleep, so connections to phones are dead without a word, and
+  /// the phones wait to be called.
+  void _noticeSleep() {
+    final now = DateTime.now(), before = _lastTick;
+    _lastTick = now;
+    if (setup.mobile || now.difference(before) < const Duration(seconds: 30)) return;
+    for (final id in _restingPhones) {
+      _links[id]?.close();
+      _failures.remove(id);
+      _nextDial.remove(id);
+    }
+  }
+
+  // -------------------------------------------------------------------- rest
+
+  /// The app is closed but stays connected to computers. Then nothing here may run by
+  /// itself: a phone that is woken every second is empty by the evening.
+  bool _resting = false;
+
+  /// Connections that rest does not keep end after a moment, as in [sleep].
+  final _sinceRest = Stopwatch();
+
+  /// Whether this phone wants to be called while its app is closed. Null until the app
+  /// said so, and then the computers keep what they know.
+  bool? _staying;
+
+  void stay(bool on) {
+    if (_staying == on) return;
+    _staying = on;
+    for (final link in _links.values) {
+      link.tellRest();
+    }
+  }
+
+  /// The app is no longer in front, but the owner wants notes at once.
+  void rest() {
+    if (!setup.mobile || _stopped || _resting) return;
+    _once = null;
+    _sleeping?.cancel();
+    final slept = !_awake;
+    _awake = _resting = _staying = true;
+    _sinceRest
+      ..reset()
+      ..start();
+    if (slept) {
+      _nextLook = DateTime(0);
+      _nextDial.clear();
+    }
+    _failures.clear();
+    for (final link in _links.values) {
+      link.tellRest();
+    }
+    _timer?.cancel();
+    _timer = null;
+    _beat();
+    _tick();
+  }
+
+  void _endRest() {
+    _resting = false;
+    for (final link in _links.values) {
+      link.tellRest();
+    }
+    _beat();
+  }
+
+  /// Wi-Fi, mobile data or Tailscale came or went. A connection may be dead now.
+  void networkChanged() {
+    if (!_resting || _stopped) return;
+    _nextLook = DateTime(0);
+    _nextDial.clear();
+    _failures.clear();
+    for (final link in _links.values) {
+      link.check();
+    }
+    _beat();
+    _tick();
+  }
+
+  /// While resting. The second call tries all ports. A computer that is off calls this
+  /// phone when it is back.
+  bool _mayCall(Device device) =>
+      !device.mobile && !_outdated.contains(device.id) && (_failures[device.id] ?? 0) < 2;
+
+  /// Lets the phone sleep if everything is done, until something happens.
+  void _settle() {
+    if (!_resting || _once != null || _stopped) return;
+    var done = _dialing.isEmpty && _answering == 0;
+    for (final link in [..._links.values]) {
+      if (link.isKept) {
+        if (!link.isDone) done = false;
+      } else if (_sinceRest.elapsed > const Duration(seconds: 5)) {
+        link.close();
+      } else {
+        done = false;
+      }
+    }
+    for (final device in _devices) {
+      if (_address != null && !_links.containsKey(device.id) && _mayCall(device)) done = false;
+    }
+    // Android may need a moment to give a sleeping phone its network back.
+    if (_address == null && _sinceRest.elapsed < const Duration(seconds: 5)) done = false;
+    if (!done) return;
+    _timer?.cancel();
+    _timer = null;
+    _tell();
+  }
+
+  void _phoneRests(String id, bool rests) {
+    if (rests ? !_restingPhones.add(id) : !_restingPhones.remove(id)) return;
+    book.setResting(id, rests);
   }
 
   /// The app came to the front: connections from before may be dead.
@@ -323,7 +465,15 @@ class SyncEngine {
   void _wake() {
     _awake = true;
     _sleeping?.cancel();
-    if (setup.mobile) _dropAll();
+    if (_resting) {
+      // These were checked not long ago, and if one is dead it shows in a moment.
+      _endRest();
+      for (final link in _links.values) {
+        link.check(const Duration(seconds: 4));
+      }
+    } else if (setup.mobile) {
+      _dropAll();
+    }
     _nextLook = DateTime(0);
     _nextDial.clear();
     _failures.clear();
@@ -336,6 +486,7 @@ class SyncEngine {
   /// then everything stops, for the battery.
   void sleep() {
     if (!setup.mobile) return;
+    if (_resting) _endRest();
     _sleeping?.cancel();
     _sleeping = Timer(const Duration(seconds: 5), () {
       _awake = false;
@@ -352,9 +503,14 @@ class SyncEngine {
   /// whose app is not in front. Asks no server. [wake] takes over from it.
   Future<void> syncOnce() async {
     // Someone looks at the app, or did a moment ago.
-    if (_stopped || _awake && !(_sleeping?.isActive ?? false)) return;
+    if (_stopped || _awake && !_resting && !(_sleeping?.isActive ?? false)) return;
     final run = _once = Object();
-    _wake();
+    if (_resting) {
+      // Makes sure that the connections are alive, and meets the devices without one.
+      networkChanged();
+    } else {
+      _wake();
+    }
     final watch = Stopwatch()..start();
     while (_once == run && !_stopped && watch.elapsed < _onceTime && !_isDone(watch.elapsed)) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -366,6 +522,10 @@ class SyncEngine {
   void stopOnce() {
     if (_once == null) return;
     _once = null;
+    if (_resting) {
+      _tick();
+      return;
+    }
     _awake = false;
     _dropAll();
     replica.scrub();
@@ -395,8 +555,16 @@ class SyncEngine {
   }
 
   Future<void> stop() async {
+    if (_staying == true && _links.isNotEmpty) {
+      // The notes get locked, so calling this phone is of no use.
+      stay(false);
+      await Future.any([
+        Future.wait([for (final link in _links.values) link.wire.flushed()]),
+        Future<void>.delayed(const Duration(milliseconds: 200)),
+      ]);
+    }
     _stopped = true;
-    _timer.cancel();
+    _timer?.cancel();
     _telling?.cancel();
     _sleeping?.cancel();
     _dropAll();
@@ -483,10 +651,22 @@ class SyncEngine {
       _use(device, wire, dialed: true);
     } catch (e) {
       final failures = _failures[device.id] = (_failures[device.id] ?? 0) + 1;
-      // A phone is only awake while someone looks at it, so it tries often.
-      final wait = setup.mobile ? 2 : (failures < 5 ? 3 : 15);
-      _nextDial[device.id] = DateTime.now().add(Duration(seconds: failures > 30 ? 15 : wait));
-      final problem = e is WireException ? e.message : null;
+      final int wait;
+      if (setup.mobile) {
+        // A phone is only awake while someone looks at it, so it tries often.
+        wait = failures > 30 ? 15 : 2;
+      } else if (device.mobile) {
+        // Each call wakes the phone, if it can hear it.
+        wait = const [3, 10, 60, 300, 600][min(failures, 5) - 1];
+      } else {
+        wait = failures < 5 ? 3 : 15;
+      }
+      _nextDial[device.id] = DateTime.now().add(Duration(seconds: wait));
+      var problem = e is WireException ? e.message : null;
+      if (problem == _sleeps) {
+        problem = null;
+        _phoneRests(device.id, false);
+      }
       if (problem != _problems[device.id]) {
         if (problem == null) {
           _problems.remove(device.id);
@@ -521,6 +701,7 @@ class SyncEngine {
         if (device == null) {
           throw const WireException('The other device no longer knows this one. Pair them again.');
         }
+        if (!_awake) throw const WireException(_sleeps);
         return device.key;
       }, onWrongKey: () {
         if (code != null && ++_tries >= _codeTries) _hideCode();
@@ -562,13 +743,18 @@ class SyncEngine {
     final old = _links[device.id];
     if (old != null) {
       // Both called at once: both keep the call of the smaller id.
-      final keepNew = old.dialed == dialed || dialed == book.me.compareTo(device.id) < 0;
+      // A device that has a connection does not call. If it calls much later, it has lost
+      // the old one and this one has not noticed.
+      final keepNew = old.dialed == dialed ||
+          old.age.elapsed > const Duration(seconds: 15) ||
+          dialed == book.me.compareTo(device.id) < 0;
       if (!keepNew) return wire.close();
       old.close();
     }
     _problems.remove(device.id);
     final link = _links[device.id] = _Link(this, device, wire, dialed: dialed);
     link.run();
+    if (_resting) _beat();
     _tell();
   }
 
@@ -582,6 +768,7 @@ class SyncEngine {
     // At once if it worked for a while, as when a phone changes networks.
     final wait = link.age.elapsed > const Duration(seconds: 5) ? 0 : 1;
     _nextDial[id] = DateTime.now().add(Duration(seconds: wait));
+    if (_resting) _beat();
     if (wait == 0) unawaited(_tick());
     _tell();
   }
@@ -711,6 +898,8 @@ class SyncEngine {
     _devices = book.devices();
     if (_devices.isEmpty) _nextLook = DateTime(0);
     _problems.remove(id);
+    _restingPhones.remove(id);
+    _outdated.remove(id);
     _links.remove(id)?.close();
     _tell();
   }
@@ -736,6 +925,7 @@ class _Link {
     onPicture: (name) => engine._gotPicture(name, device.id),
     onUnclaimed: engine._askForPictures,
     onProgress: _progress,
+    onMet: _met,
     letters: engine.letters,
     onLetters: (box) => engine._gotLetters(box, device.id),
   );
@@ -759,8 +949,20 @@ class _Link {
   void _send(Message message) {
     _sinceSent.reset();
     if (message.values['t'] == 'ping') {
-      _pings++;
+      if (_pings++ == _pongs) {
+        _asked
+          ..reset()
+          ..start();
+      }
+      if (_otherRests) {
+        _patience = const Duration(seconds: 60);
+      } else if (engine._resting) {
+        // It answers in order, and may have many notes to write first.
+        _patience ??= Duration(seconds: _sinceAsked > 5 ? 30 : 10);
+      }
+      _sinceAsked = 0;
     } else if (message.values['t'] != 'pong') {
+      _sinceAsked++;
       _stir();
     }
     wire.send(message);
@@ -769,7 +971,54 @@ class _Link {
   void _stir() {
     _quiet.reset();
     _lastPing = null;
+    if (engine._resting) engine._beat();
   }
+
+  /// The phone at the other end has its app closed and only answers.
+  bool _otherRests = false;
+
+  /// Whether the other device knows phones that rest. Null until it said so.
+  bool? _stays;
+
+  void _met(bool stays) {
+    _stays = stays;
+    if (device.mobile) return;
+    if (stays ? engine._outdated.remove(device.id) : engine._outdated.add(device.id)) {
+      engine._tell();
+    }
+    tellRest();
+  }
+
+  /// Tells a computer whether this phone rests.
+  void tellRest() {
+    if (!engine.setup.mobile || device.mobile || _stays != true) return;
+    // Nothing was heard for minutes, and that was right.
+    wire.sinceHeard.reset();
+    _send((values: {'t': 'rest', 'on': engine._resting, 'call': ?engine._staying}, bytes: null));
+  }
+
+  /// Whether a phone that rests keeps this connection. Phones that call it are in use.
+  bool get isKept => !dialed && device.mobile || !device.mobile && (_stays ?? true);
+
+  /// Since the first ping without an answer.
+  final _asked = Stopwatch();
+
+  /// How long that answer may take. Null if [SyncEngine._dead] is enough.
+  Duration? _patience;
+  int _sinceAsked = 0;
+
+  /// Asks whether the other device is still there.
+  void check([Duration patience = const Duration(seconds: 10)]) {
+    _lastPing = null;
+    _patience = patience;
+    isDone;
+  }
+
+  bool get _isLost =>
+      _pongs < _pings &&
+      _patience != null &&
+      _asked.elapsed > _patience! &&
+      wire.sinceHeard.elapsed > _patience!;
 
   /// Whether both have everything. Notes on the wire do not count as arrived: the
   /// other device answers in order, so it has them when it answers a later ping.
@@ -814,10 +1063,18 @@ class _Link {
         if (_closed) return;
         if (message.values['t'] == 'ping') {
           _send((values: {'t': 'pong'}, bytes: null));
+        } else if (message.values['t'] == 'rest') {
+          _otherRests = message.values['on'] == true;
+          _patience = null;
+          if (message.values['call'] case final bool call) engine._phoneRests(device.id, call);
         } else if ((message.values['t']! as String).startsWith('update')) {
           engine.updater?.receive(_send, message);
         } else {
-          message.values['t'] == 'pong' ? _pongs++ : _stir();
+          if (message.values['t'] == 'pong') {
+            if (++_pongs == _pings) _patience = null;
+          } else {
+            _stir();
+          }
           session.receive(message);
           // Many notes may be here already. Timers and the app get a turn now and
           // then, so that notes and progress show before the last one is in.
@@ -834,8 +1091,21 @@ class _Link {
   }
 
   void tick(DateTime now) {
-    if (wire.sinceHeard.elapsed > SyncEngine._dead) return close();
-    if (_sinceSent.elapsed > SyncEngine._silence) _send((values: {'t': 'ping'}, bytes: null));
+    if (_isLost) return close();
+    if ((_otherRests || engine._resting) &&
+        !isDone &&
+        _pongs == _pings &&
+        _quiet.elapsed > SyncEngine._dead &&
+        wire.sinceHeard.elapsed > SyncEngine._dead) {
+      // It owes something else than an answer to a ping.
+      return close();
+    }
+    if (_otherRests) {
+      if (_sinceSent.elapsed > engine.setup.heartbeat) _send((values: {'t': 'ping'}, bytes: null));
+    } else if (!engine._resting) {
+      if (wire.sinceHeard.elapsed > SyncEngine._dead) return close();
+      if (_sinceSent.elapsed > SyncEngine._silence) _send((values: {'t': 'ping'}, bytes: null));
+    }
     if (session.isWaiting) {
       _waiting ??= Stopwatch()..start();
       if (_waiting!.elapsed > const Duration(seconds: 3)) {

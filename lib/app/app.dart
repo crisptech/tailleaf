@@ -158,11 +158,11 @@ class _TailleafAppState extends State<TailleafApp> {
         if (device.isMobile) _private.left();
         if (device.isMobile && (_model?.isSealed ?? false)) {
           _left = DateTime.now();
-          _away = Timer(_awayTime, _lock);
+          _away = Timer(_awayTime, _lockAway);
         }
         await _model?.save();
         // Back already, for example on a new screen from Android.
-        if (!_inFront) await _model?.sync?.sleep();
+        if (!_inFront) await (_stays ? _model?.sync?.rest() : _model?.sync?.sleep());
       },
     );
     device.listen(
@@ -182,6 +182,8 @@ class _TailleafAppState extends State<TailleafApp> {
       onScreenOff: _private.close,
       onSync: _syncHidden,
       onStopSync: () => _model?.sync?.stopOnce(),
+      onNetwork: () => _model?.sync?.networkChanged(),
+      onStayOff: () => _settings.stayConnected = false,
     );
     _settings.addListener(_planSync);
     _private.addListener(_privateChanged);
@@ -203,9 +205,10 @@ class _TailleafAppState extends State<TailleafApp> {
   /// Android starts this now and then while nobody uses the app.
   Future<void> _syncHidden() async {
     await _opening;
-    if (_isAway) await _lock();
+    if (_isAway) await _lockAway();
+    _stayAgain();
     // Without a passphrase nothing can be read, and so nothing be synced.
-    if (_inFront || _isAway || !_settings.syncClosed) return;
+    if (_inFront || _isAway && !_veiled || !_settings.syncClosed) return;
     try {
       await _model?.sync?.syncOnce();
     } on VaultException {
@@ -222,8 +225,48 @@ class _TailleafAppState extends State<TailleafApp> {
     final state = _model?.sync?.state;
     if (!_locked && state == null) return;
     final on = !_locked && _settings.syncClosed && state!.devices.isNotEmpty;
-    if (on == _planned) return;
-    device.syncWhileClosed(_planned = on);
+    if (on != _planned) device.syncWhileClosed(_planned = on);
+    final stay =
+        on && _settings.stayConnected && state.devices.any((d) => !d.mobile && !d.outdated);
+    if (stay != _wantsStay) _stay(stay);
+    if (_stays && state != null) _tellStay(state);
+  }
+
+  /// Whether the app should stay connected while it is closed, and whether Android
+  /// lets it. Null until the first is known.
+  bool? _wantsStay;
+  bool _stays = false;
+
+  Future<void> _stay(bool on) async {
+    _wantsStay = on;
+    final stays = await device.stay(on);
+    if (!mounted || _wantsStay != on) return;
+    final sync = _model?.sync;
+    sync?.stay(stays).ignore();
+    if (stays == _stays) return;
+    _stays = stays;
+    _toldConnected = _toldBusy = null;
+    if (sync?.state case final state? when stays) _tellStay(state);
+    // Without the connection there is no reason to keep the key.
+    if (!stays && _veiled) return _lock();
+    if (!_inFront) (stays ? sync?.rest() : sync?.sleep())?.ignore();
+  }
+
+  /// Android may allow now what it did not before.
+  void _stayAgain() {
+    if (_wantsStay != true || _stays) return;
+    _wantsStay = null;
+    _planSync();
+  }
+
+  bool? _toldConnected, _toldBusy;
+
+  void _tellStay(SyncState state) {
+    if (state.busy != _toldBusy) device.stayAwake(_toldBusy = state.busy);
+    final connected = state.computerConnected;
+    // It is often back at once. Only when it gave up, the owner should know.
+    if (!connected && (_inFront || state.busy)) return;
+    if (connected != _toldConnected) device.stayShows(connected: _toldConnected = connected);
   }
 
   /// From the icon next to the clock, whatever is open in the window.
@@ -240,10 +283,11 @@ class _TailleafAppState extends State<TailleafApp> {
     _inFront = true;
     _away?.cancel();
     // A phone may have stopped the app meanwhile, and its timer with it.
-    if (_isAway) _lock();
+    if (_isAway) _lockAway();
     _left = null;
     _private.back();
     _model?.sync?.wake();
+    _stayAgain();
     _noAnswer?.cancel();
     if (_installing != null) {
       // Android's question can end up behind this app. It then never answers.
@@ -317,10 +361,17 @@ class _TailleafAppState extends State<TailleafApp> {
       unawaited(_syncStates?.cancel());
       _syncStates = model.sync?.states.listen((_) => _planSync());
       await model.start(lastOpen: last);
+      // Known already if the notes were locked in between.
+      if (_wantsStay != null) model.sync?.stay(_stays).ignore();
       // The app was opened or left while the notes were being opened.
       if (device.isMobile && _inFront == hidden) {
         // Without a folder there is no sync, and the notes say that already.
-        (_inFront ? model.sync?.wake() : model.sync?.sleep())?.ignore();
+        (_inFront
+                ? model.sync?.wake()
+                : _stays
+                    ? model.sync?.rest()
+                    : model.sync?.sleep())
+            ?.ignore();
       }
       if (_wantsNote) await model.startNote();
       _wantsNote = false;
@@ -341,6 +392,7 @@ class _TailleafAppState extends State<TailleafApp> {
   void _showLock() {
     setState(() {
       _locked = true;
+      _veiled = false;
       _problem = null;
     });
     _tellLockable();
@@ -353,7 +405,7 @@ class _TailleafAppState extends State<TailleafApp> {
   /// Returns why it did not work.
   Future<String?> _unlock(String secret) async {
     try {
-      await _start(secret);
+      _veiled ? await _unveil(secret) : await _start(secret);
       if (_model?.isSealed ?? false) _fingerprint.typed(_settings.place.readKey()?.id);
       return null;
     } on WrongSecret catch (e) {
@@ -368,7 +420,7 @@ class _TailleafAppState extends State<TailleafApp> {
       // The two weeks can end while the lock screen is there, which then says so.
       if (_fingerprint.isDue) return null;
       key = await _fingerprint.open();
-      if (key != null) await _start(null, key);
+      if (key != null) await (_veiled ? _unveil(null, key) : _start(null, key));
       return null;
     } on WrongSecret {
       // Kept for another key file, for example one from a backup.
@@ -412,6 +464,38 @@ class _TailleafAppState extends State<TailleafApp> {
     } finally {
       if (mounted) setState(() => _covered = false);
     }
+  }
+
+  /// The notes stay open for sync, but nobody sees them without the passphrase or the
+  /// fingerprint. Only while the phone stays connected.
+  bool _veiled = false;
+
+  /// The phone was left long ago.
+  Future<void> _lockAway() => _stays ? _veil() : _lock();
+
+  Future<void> _veil() async {
+    if (_veiled || _covered || _asking || !(_model?.isSealed ?? false)) return;
+    _navigator.currentState?.popUntil((route) => route.isFirst);
+    setState(() {
+      _veiled = true;
+      _lockedByHand = false;
+    });
+    await _model?.save();
+    await _private.close();
+  }
+
+  /// Throws [WrongSecret].
+  Future<void> _unveil(String? secret, [KeptKey? key]) async {
+    if (secret != null) {
+      final right = await widget.encryption.key(_settings, secret);
+      right.bytes.fillRange(0, right.bytes.length, 0);
+    } else if (key!.file != _settings.place.readKey()?.id) {
+      throw const WrongSecret();
+    }
+    if (!mounted) return;
+    // It may have been locked for good meanwhile.
+    if (!_veiled) return _start(secret, key);
+    setState(() => _veiled = false);
   }
 
   Future<void> _openEncryption(EncryptionStep step) async {
@@ -705,7 +789,7 @@ class _TailleafAppState extends State<TailleafApp> {
               child: WatchUse(onUse: _private.touched, child: child!),
             );
           },
-          home: switch ((_covered ? null : _model, _problem)) {
+          home: switch ((_covered || _veiled ? null : _model, _problem)) {
             (_?, _) when _private.isShown => _privateScreen(),
             (final model?, _) => HomeScreen(
                 key: ObjectKey(model),
@@ -722,7 +806,7 @@ class _TailleafAppState extends State<TailleafApp> {
                 onRetry: _start,
                 onChoose: () => chooseFolder(_settings.folder, _useFolder),
               ),
-            _ when _locked => LockScreen(
+            _ when _locked || _veiled => LockScreen(
                 onUnlock: _unlock,
                 onFingerprint:
                     _fingerprint.isOn && !_fingerprint.isDue ? _unlockWithFingerprint : null,

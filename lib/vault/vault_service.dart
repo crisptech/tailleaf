@@ -514,6 +514,9 @@ class _Sync implements SyncControl {
   static void _stopEntering(SyncEngine engine) => engine.cancelEntering();
   static void _wake(SyncEngine engine) => engine.wake();
   static void _sleep(SyncEngine engine) => engine.sleep();
+  static void _rest(SyncEngine engine) => engine.rest();
+  static void Function(SyncEngine) _stay(bool on) => (engine) => engine.stay(on);
+  static void _network(SyncEngine engine) => engine.networkChanged();
   static Future<void> _once(SyncEngine engine) => engine.syncOnce();
   static void _stopOnce(SyncEngine engine) => engine.stopOnce();
 
@@ -543,6 +546,12 @@ class _Sync implements SyncControl {
   Future<void> wake() => _service._call(_wake);
   @override
   Future<void> sleep() => _service._call(_sleep);
+  @override
+  Future<void> rest() => _service._call(_rest);
+  @override
+  Future<void> stay(bool on) => _service._call(_stay(on));
+  @override
+  Future<void> networkChanged() => _service._call(_network);
   @override
   Future<void> syncOnce() => _service._call(_once);
   @override

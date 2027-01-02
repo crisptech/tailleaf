@@ -27,7 +27,7 @@ object App {
 
     /** The app listens to what is said to it. */
     private var listens = false
-    private var onListening: (() -> Unit)? = null
+    private val onListening = mutableListOf<() -> Unit>()
 
     var screen: MainActivity? = null
 
@@ -52,14 +52,25 @@ object App {
         )
     }
 
-    /** Lets the app sync once, and starts it without a screen if it does not run. */
-    fun sync(context: Context, onDone: () -> Unit) {
+    /** Starts the app without a screen if it does not run. */
+    fun start(context: Context) {
         val engine = engine(context)
         if (!engine.dartExecutor.isExecutingDart) {
             // Said first, so that the app knows from the start that nobody sees it.
             engine.lifecycleChannel.appIsPaused()
             engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         }
+    }
+
+    private fun whenListening(say: () -> Unit) {
+        if (listens) say() else onListening += say
+    }
+
+    private var syncing: (() -> Unit)? = null
+
+    /** Lets the app sync once. */
+    fun sync(context: Context, onDone: () -> Unit) {
+        start(context)
         val run = {
             channel!!.invokeMethod("sync", null, object : MethodChannel.Result {
                 override fun success(result: Any?) = onDone()
@@ -67,11 +78,23 @@ object App {
                 override fun notImplemented() = onDone()
             })
         }
-        if (listens) run() else onListening = run
+        syncing = run
+        whenListening { if (syncing === run) run() }
+    }
+
+    /** Wi-Fi, mobile data or Tailscale came or went. */
+    fun networkChanged() {
+        if (listens) channel!!.invokeMethod("network", null)
+    }
+
+    /** The owner pressed the button in the notification. */
+    fun stayOff(context: Context) {
+        start(context)
+        whenListening { channel!!.invokeMethod("stayOff", null) }
     }
 
     fun stopSync() {
-        onListening = null
+        syncing = null
         if (listens) channel!!.invokeMethod("stopSync", null)
     }
 
@@ -79,14 +102,28 @@ object App {
         when (call.method) {
             "listening" -> {
                 listens = true
-                onListening?.invoke()
-                onListening = null
+                onListening.forEach { it() }
+                onListening.clear()
                 result.success(null)
             }
             "syncWhileClosed" -> {
                 SyncJob.plan(context, call.arguments as Boolean)
                 result.success(null)
             }
+            "stay" -> result.success(StayService.turn(context, call.arguments as Boolean))
+            "stayShows" -> {
+                StayService.show(connected = call.arguments as Boolean)
+                result.success(null)
+            }
+            "stayAwake" -> {
+                StayService.stayAwake(call.arguments as Boolean)
+                result.success(null)
+            }
+            "stayAsk" -> {
+                screen?.let { StayService.ask(it) }
+                result.success(null)
+            }
+            "stayIsFree" -> result.success(StayService.isFree(context))
             "open" -> result.success(open(Uri.parse(call.arguments as String)))
             "name" -> {
                 // What the owner called it, or the model.

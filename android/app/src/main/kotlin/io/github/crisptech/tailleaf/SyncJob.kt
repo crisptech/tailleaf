@@ -39,6 +39,7 @@ class SyncJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         running = params
         clock.postDelayed({ end(params) }, LONGEST)
+        StayService.revive(this)
         App.sync(this) { end(params) }
         return true
     }

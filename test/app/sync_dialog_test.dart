@@ -20,6 +20,15 @@ class FakeSync implements SyncControl {
   Future<void> movedAway() async {}
 
   @override
+  Future<void> rest() async => calls.add('rest');
+  @override
+  Future<void> stay(bool on) async => staying = on;
+
+  /// What the computers were told.
+  bool? staying;
+  @override
+  Future<void> networkChanged() async => calls.add('network');
+  @override
   Future<void> syncOnce() async => calls.add('once');
   @override
   Future<void> stopOnce() async => calls.add('stop once');

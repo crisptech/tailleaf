@@ -215,6 +215,37 @@ Medians of 5 rounds in turns, in ms. Typing is the 95th percentile of a frame.
   memory (53 MB), 31.7 MB on the disk against 31.4 MB.
 - Again: `bench/editor_frames.dart` with `TAILLEAF_BENCH_TABLES=yes`.
 
+## Stay connected, 2027-01-01
+
+The phone app in an Android 16 emulator, with the app closed, the screen off and Android's deep sleep (Doze) forced. The computer's side ran on
+the same PC, so the delay of a real network comes on top.
+
+| Measurement | Result |
+|---|---|
+| Note from the computer until the phone confirmed it, 30 notes | 37 ms median, 55 ms 95th percentile, 68 ms longest |
+| Note typed on the phone and the app left at once, 30 times, until it was a file on the computer | 200 ms median, 1.0 s 95th percentile, 1.9 s longest |
+| 30 minutes without changes: processor time of the app | 0.26 s, so 0.5 s an hour |
+| The same: messages | 6 questions of the computer and 6 answers, 37 bytes each |
+| The same: processor held awake by the app | 0 s |
+| The same: memory (PSS) | 81 MB |
+| Computer off for 10 minutes: processor time of the app | below 10 ms |
+| Computer back after that, with the app left while it was off | connected 0.2 s after its sync started |
+| App killed by Android, allowed to run in the background | connected again within 12 s, one engine |
+| Network off for 15 s | connected 7 s after it was switched on |
+
+- An open app sends a sign of life every 12 seconds, as before. That is 300 an hour against 12.
+- 24 random runs with a phone that is opened, left, killed and cut off in any order, and a computer that restarts: 872 words, 0 lost,
+  with 66 kills, 62 restarts and 83 frozen connections. Run them with `flutter test --dart-define=ROUNDS=14 --dart-define=SEED=50
+  test/sync/rest_random_test.dart`.
+- 0.10.0 and this version, each once as the computer and once as the phone: 240 of 240 words on both, and the notes are the same.
+- With the switch off, the phone app starts in 750 ms like 0.10.0 (749 ms, 16 starts each in turns). Both say something every
+  12 seconds while open, end the connection when left, and are silent after that.
+- Windows, 1,000 notes, 24 starts in turns with 0.10.0: 318 ms against 327 ms, the same processor time (453 ms) and memory (63 MB).
+- In the test with the app left at once, 1 of 30 words never got from the keyboard to the app. Keys of a real or simulated
+  keyboard can get lost in the first second after coming back. Flutter's own text field does the same (4 of 30), Android's
+  does not. The keyboard on the screen is not there yet at that moment.
+- Not measured: a real phone, its battery, and a real network.
+
 ## Links and tags, 2027-01-01
 
 Windows, release build, 10,000 made-up notes with three links and two tags each, and one note that all others link to. In ms,

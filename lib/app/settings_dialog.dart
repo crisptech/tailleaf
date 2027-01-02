@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/theme.dart';
+import '../sync/sync_state.dart';
 import '../vault/note_store.dart';
 import '../vault/vault.dart' show Protection;
 import 'device.dart' as device;
@@ -261,6 +262,10 @@ class SettingsDialog extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (sync case final sync?) ...[
+                  const SizedBox(height: 24),
+                  _Stay(settings: settings, sync: sync, sealed: _sealed),
+                ],
               ],
               if (sync case final sync?) ...[
                 const SizedBox(height: 24),
@@ -497,4 +502,129 @@ Future<void> chooseFolder(String current, ValueChanged<String> onFolder) async {
     confirmButtonText: 'Use this folder',
   );
   if (folder != null) onFolder(folder);
+}
+
+/// Keeps a phone connected while the app is closed.
+class _Stay extends StatefulWidget {
+  const _Stay({required this.settings, required this.sync, required this.sealed});
+
+  final Settings settings;
+  final SyncControl sync;
+  final bool sealed;
+
+  @override
+  State<_Stay> createState() => _StayState();
+}
+
+class _StayState extends State<_Stay> with WidgetsBindingObserver {
+  /// Whether Android lets the app run in the background without limits.
+  bool _free = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _look();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> _look() async {
+    final free = await device.mayAlwaysRun();
+    if (mounted) setState(() => _free = free);
+  }
+
+  // Back from Android's question.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _look();
+  }
+
+  void _turn(bool on) {
+    widget.settings.stayConnected = on;
+    if (on) device.askToStay();
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder(
+        stream: widget.sync.states,
+        builder: (context, _) {
+          final p = Palette.of(context);
+          final possible = widget.settings.syncClosed;
+          final on = possible && widget.settings.stayConnected;
+          final computers = [
+            for (final d in widget.sync.state?.devices ?? const <DeviceState>[])
+              if (!d.mobile) d,
+          ];
+          final quiet = Type.small.copyWith(color: p.quiet);
+          final warning = Type.small.copyWith(color: p.warning);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              MergeSemantics(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Stay connected', style: Type.strong),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Notes come and go at once while Tailleaf is closed. Android shows '
+                            'a notification for it, and it uses some battery.',
+                            style: quiet,
+                          ),
+                          if (widget.sealed) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Encrypted notes: after 5 minutes only the screen is locked. The key '
+                              'stays in the memory of the phone until you lock them yourself.',
+                              style: quiet,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Switch(value: on, onChanged: possible ? _turn : null),
+                  ],
+                ),
+              ),
+              if (on && computers.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('Pair this phone with a computer first.', style: warning),
+                )
+              else if (on && computers.every((d) => d.outdated))
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '${computers.first.name} needs the new version of Tailleaf first. Until then, '
+                    'notes sync about every 15 minutes.',
+                    style: warning,
+                  ),
+                )
+              else if (on && !_free) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'If Android ends Tailleaf, it only comes back when you open it.',
+                    style: quiet,
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                  onPressed: device.askToStay,
+                  child: const Text('Allow it in the background'),
+                ),
+              ],
+            ],
+          );
+        },
+      );
 }

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0 (2027-01-02)
+
+- **Settings, Stay connected** on the phone: notes come and go at once while the app is closed, also with the phone in your pocket.
+  Off until you switch it on. All devices need this version. Read [how it works](README.md#stay-connected) first.
+- Android demands a notification for it. It is silent, never names a note, is not shown on the lock screen, and has a **Turn off**
+  button. It comes back by itself after a restart of the phone, an update of the app, or when the computer was off.
+- Encrypted notes: with the switch on, only the screen locks after 5 minutes and sync goes on. **Lock** and a restart of the phone
+  still remove the key. With the switch off, everything locks as before.
+- In the Android emulator, asleep, a note from the computer was on the phone after 37 ms (median of 30, the longest 68 ms). In 30
+  minutes without changes the app used 0.3 s of processor time and never held the phone awake. The battery of a real phone is
+  not measured yet.
+- In 24 random runs with the app killed, the computer restarted and connections frozen, none of 872 words was lost. With the switch off,
+  nothing changes.
+
 ## 0.10.0 (2027-01-01)
 
 - Links between notes. Type `[[` and pick a note from the list, or press the new link button above the phone's keyboard. Tap the link

@@ -75,7 +75,7 @@ class SyncBook {
 
   /// Takes over everything from [other], for a book that is still empty.
   void copyFrom(SyncBook other) => transaction(() {
-        for (final table in ['me', 'devices', 'notes', 'bases', 'dated']) {
+        for (final table in ['me', 'devices', 'notes', 'bases', 'dated', 'resting']) {
           _db.execute('DELETE FROM $table');
           final rows = other._db.select('SELECT * FROM $table');
           if (rows.isEmpty) continue;
@@ -112,6 +112,7 @@ class SyncBook {
           PRIMARY KEY (note, device, sure)
         );
         CREATE TABLE IF NOT EXISTS dated (device TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS resting (device TEXT PRIMARY KEY);
       ''');
       final rows = db.select('SELECT id FROM me');
       final me = rows.isEmpty ? randomId() : rows.first['id'] as String;
@@ -280,5 +281,16 @@ class SyncBook {
   void removeDevice(String id) => _db
     ..execute('DELETE FROM devices WHERE id = ?', [id])
     ..execute('DELETE FROM bases WHERE device = ?', [id])
-    ..execute('DELETE FROM dated WHERE device = ?', [id]);
+    ..execute('DELETE FROM dated WHERE device = ?', [id])
+    ..execute('DELETE FROM resting WHERE device = ?', [id]);
+
+  /// Phones that stay connected while their app is closed, so they may be called.
+  Set<String> resting() =>
+      {for (final row in _db.select('SELECT device FROM resting')) row['device'] as String};
+
+  void setResting(String device, bool rests) => _db.execute(
+      rests
+          ? 'INSERT OR IGNORE INTO resting VALUES (?)'
+          : 'DELETE FROM resting WHERE device = ?',
+      [device]);
 }

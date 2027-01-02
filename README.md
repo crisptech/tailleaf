@@ -12,7 +12,8 @@ phones for long yet. Keep a copy of notes that matter.**
   works without a connection.
 - While both apps are open, each save shows up on the other device at once, also in a note that is open
   there.
-- The phone also syncs while the app is closed, about every 15 minutes. See [Good to know](#good-to-know).
+- The phone also syncs while the app is closed, about every 15 minutes, or at once if you let it
+  [stay connected](#stay-connected).
 - Notes changed on both devices while they were apart are joined. If both changed the same words, both
   versions stay in the note, and the second one says which device it came from.
 - Notes look finished while you write them: headings, bold, lists, tick boxes, quotes and code, without
@@ -147,6 +148,29 @@ Know about them:
 - In the files, a link is `[[Name]]` or `[[Name|shown words]]` and a tag is `#tag`, as some other Markdown programs write them.
   Devices with an older version show them as plain text.
 
+## Stay connected
+
+**Settings, Stay connected** on the phone keeps it connected to your computers while the app is closed. A note saved
+on one is then on the other at once, pictures and the private folder included. It is off until you switch it on.
+
+- Android demands a notification for this. It is silent, says "Connected" or "Waiting for your computer", names no note,
+  is not shown on the lock screen, and has a **Turn off** button.
+- Android asks two things: whether Tailleaf may show the notification, and whether it may always run in the background.
+  Without the first, the notification is hidden and everything else works. Without the second, notes come at once
+  until Android ends the app, and after that only once you have opened it again.
+- It comes back by itself after a restart of the phone, after an update of the app, and when the computer is back.
+- All devices need version 0.11.0 or later. With an older computer the phone goes on syncing every 15 minutes, and
+  the settings say so.
+- It stays connected to computers, not to other phones.
+- **Encrypted notes:** 5 minutes after you leave the app, only its screen is locked. You need your passphrase or fingerprint
+  to see anything, but the key stays in the memory of the phone so that syncing can go on. The lock below the notes and
+  a restart of the phone remove the key, and syncing stops until you unlock. Leave this switch off if you want the key
+  gone after 5 minutes.
+- It uses some battery. How much is not measured yet, because only a real phone in daily use can show it. Android says it
+  under **Settings, Battery**. Between two notes the phone sends nothing by itself, and the computer asks every
+  5 minutes whether it is still there.
+- Some phones end apps in the background anyway. Then it goes on every 15 minutes.
+
 ## Encrypted notes
 
 **Settings, Encryption, Encrypt notes** encrypts everything Tailleaf keeps on this device: text, pictures, titles, file
@@ -159,7 +183,7 @@ passphrase when it starts.
   password manager or on paper. Without both, nobody can open this device's copy of the notes.
 - The notes lock when you quit, when the computer sleeps, and with Ctrl+L or the lock below the notes. The
   phone locks 5 minutes after you leave the app. Locked notes do not sync, also not while the app is closed. They
-  catch up when you unlock them. Closing the window on Windows does
+  catch up when you unlock them. With [Stay connected](#stay-connected), only the screen locks. Closing the window on Windows does
   not lock them if Tailleaf goes on next to the clock.
 - On a phone with Android 9 or later and a fingerprint set up, **Settings, Unlock with fingerprint** saves you the
   typing. The passphrase is still needed every two weeks, after another fingerprint was added to the phone, and
@@ -220,7 +244,8 @@ signature proves that it came from somebody with the key. The encryption is the 
 ## Good to know
 
 - Both devices have to be on at the same time to exchange notes, because no server keeps them.
-- While the app is closed, the phone syncs about every 15 minutes. **Settings, Sync while closed** switches it off.
+- While the app is closed, the phone syncs about every 15 minutes, or at once if it may [stay connected](#stay-connected).
+  **Settings, Sync while closed** switches both off.
   Android picks the moment: with the phone lying unused, or an app that is rarely opened, it can take hours. Some
   phones stop apps in the background on their own. Open the app to sync at once.
 - After **Force stop** in the settings of Android, nothing syncs until you open the app again.

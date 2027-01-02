@@ -118,6 +118,16 @@ abstract interface class SyncControl {
   Future<void> wake();
   Future<void> sleep();
 
+  /// The app was left, but stays connected to computers without keeping the phone awake.
+  Future<void> rest();
+
+  /// Whether the app will [rest] when it is left. Computers have to know before, because
+  /// they may be off at that moment.
+  Future<void> stay(bool on);
+
+  /// The phone has another network now, or none.
+  Future<void> networkChanged();
+
   /// Syncs once while the app is not in front. Completes when that is done.
   Future<void> syncOnce();
   Future<void> stopOnce();

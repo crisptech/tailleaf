@@ -35,6 +35,7 @@ class PeerSession {
     this.onPicture,
     this.onUnclaimed,
     this.onProgress,
+    this.onMet,
     LetterStore? letters,
     void Function(String box)? onLetters,
   }) {
@@ -95,6 +96,10 @@ class PeerSession {
   final void Function()? onUnclaimed;
   final void Function()? onProgress;
 
+  /// The other device said what it knows. True if it can stay connected to a phone
+  /// whose app is closed.
+  final void Function(bool stays)? onMet;
+
   final _outgoing = <String>{};
   final _wanted = <String>{};
   final _waiting = <String>{};
@@ -123,6 +128,7 @@ class PeerSession {
       'parts': replica.digest(),
       'dates': replica.book.isDated(device.id),
       'pictures': true,
+      'stays': true,
       // Always, so that it says nothing about this device.
       if (letters != null) 'letters': true,
     });
@@ -311,6 +317,7 @@ class PeerSession {
         _notThere.clear();
         askForPictures(replica.vault.missingPictures());
         letters?.met(knows: values['letters'] == true);
+        onMet?.call(values['stays'] == true);
       case 'dates':
         final changed = replica
             .takeDates([for (final v in values['notes']! as List) (v as List).cast<Object?>()]);

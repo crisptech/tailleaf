@@ -21,6 +21,7 @@ class Settings extends ChangeNotifier {
       _triedUpdate = values['triedUpdate'] as String?;
       _showMarks = values['showMarks'] == true;
       _syncClosed = values['syncClosed'] != false;
+      _stayConnected = values['stayConnected'] == true;
       _tray = values['tray'] != false;
       _trayTold = values['trayTold'] == true;
       _theme = ThemeMode.values.asNameMap()[values['theme']] ?? ThemeMode.system;
@@ -50,6 +51,7 @@ class Settings extends ChangeNotifier {
   ThemeMode _theme = ThemeMode.system;
   bool _showMarks = false;
   bool _syncClosed = true;
+  bool _stayConnected = false;
   bool _tray = true;
   bool _trayTold = false;
 
@@ -92,6 +94,14 @@ class Settings extends ChangeNotifier {
   set syncClosed(bool value) {
     if (value == _syncClosed) return;
     _syncClosed = value;
+    _save();
+  }
+
+  /// Let a phone keep its connection to computers while the app is closed.
+  bool get stayConnected => _stayConnected;
+  set stayConnected(bool value) {
+    if (value == _stayConnected) return;
+    _stayConnected = value;
     _save();
   }
 
@@ -176,6 +186,7 @@ class Settings extends ChangeNotifier {
           'theme': _theme.name,
           'showMarks': _showMarks,
           'syncClosed': _syncClosed,
+          'stayConnected': _stayConnected,
           'tray': _tray,
           'trayTold': _trayTold,
         })),

@@ -227,11 +227,15 @@ void listen({
   required void Function() onScreenOff,
   required Future<void> Function() onSync,
   required void Function() onStopSync,
+  required void Function() onNetwork,
+  required void Function() onStayOff,
 }) {
   _channel.setMethodCallHandler((call) async {
     if (call.method == 'quit') return onQuit();
     if (call.method == 'sync') await onSync();
     if (call.method == 'stopSync') onStopSync();
+    if (call.method == 'network') onNetwork();
+    if (call.method == 'stayOff') onStayOff();
     if (call.method == 'lock') onLock();
     if (call.method == 'screenOff') onScreenOff();
     if (call.method == 'newNote') onNewNote();
@@ -246,6 +250,39 @@ void listen({
 /// Whether Android starts this app now and then to sync while it is closed.
 void syncWhileClosed(bool on) {
   if (isMobile) _channel.invokeMethod<void>('syncWhileClosed', on).catchError((_) {});
+}
+
+/// Keeps the app running while it is closed, with a notification. False if Android does
+/// not allow that now.
+Future<bool> stay(bool on) async {
+  try {
+    return await _channel.invokeMethod<bool>('stay', on) ?? false;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
+  }
+}
+
+/// What the notification says.
+void stayShows({required bool connected}) =>
+    _channel.invokeMethod<void>('stayShows', connected).catchError((_) {});
+
+/// Keeps the phone from falling asleep for a moment, while notes are on their way.
+void stayAwake(bool on) => _channel.invokeMethod<void>('stayAwake', on).catchError((_) {});
+
+/// Android asks the owner about the notification and about running in the background.
+void askToStay() => _channel.invokeMethod<void>('stayAsk').catchError((_) {});
+
+/// Whether Android lets the app run in the background without limits.
+Future<bool> mayAlwaysRun() async {
+  try {
+    return await _channel.invokeMethod<bool>('stayIsFree') ?? true;
+  } on PlatformException {
+    return true;
+  } on MissingPluginException {
+    return true;
+  }
 }
 
 /// Whether there is something to lock: the menu of the icon then offers it, and a

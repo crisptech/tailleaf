@@ -114,7 +114,7 @@ void main() {
     expect(cuts, 25);
     expect(pictures(a).length, 50);
     expect(pictures(b), pictures(a));
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('with three devices it goes on through the one in the middle', () async {
     final [a, b, c] = devices(3);

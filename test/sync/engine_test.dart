@@ -7,8 +7,6 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:tailleaf/sync/pairing_code.dart';
-import 'package:tailleaf/sync/sync_engine.dart';
-import 'package:tailleaf/sync/sync_state.dart';
 import 'package:tailleaf/update/updater.dart';
 import 'package:tailleaf/vault/key_file.dart';
 import 'package:tailleaf/vault/picture_name.dart';
@@ -17,110 +15,20 @@ import 'package:tailleaf/vault/vault_service.dart';
 
 import '../update/maker.dart';
 import '../vault/fake_pictures.dart';
+import 'apps.dart';
 
 /// Two complete apps without screens, connected over real sockets on this computer.
 void main() {
-  late Directory home;
-  final running = <VaultService>{};
-  // Windows sets ranges of ports aside for virtual machines, others each time.
+  final apps = Apps();
   late int port;
   late List<int> ports;
-  setUpAll(() async {
-    for (;;) {
-      port = 48000 + Random().nextInt(8000);
-      ports = [for (var i = 0; i < 4; i++) port + i, for (var i = 1; i < 5; i++) port - 5000 * i];
-      try {
-        for (final port in ports) {
-          await (await ServerSocket.bind(InternetAddress.loopbackIPv4, port)).close();
-        }
-        return;
-      } on SocketException {
-        // Try others.
-      }
-    }
+  setUp(() async {
+    await apps.setUp();
+    (port, ports) = (apps.port, apps.ports);
   });
-
-  setUp(() => home = Directory.systemTemp.createTempSync('tailleaf-test-'));
-  tearDown(() async {
-    for (final s in running) {
-      await s.stop();
-    }
-    running.clear();
-    home.deleteSync(recursive: true);
-  });
-
-  String boxes(String name) => p.join(home.path, '$name-boxes');
-
-  Future<VaultService> start(String name,
-      {bool mobile = false,
-      String? shown,
-      UpdateSetup? update,
-      String? secret,
-      List<int>? at,
-      bool asleep = false,
-      String address = '127.0.0.1'}) async {
-    final service = await VaultService.start(
-      secret: secret,
-      root: p.join(home.path, name),
-      indexFile: p.join(home.path, '$name.db'),
-      sync: SyncSetup(
-        bookFile: p.join(home.path, '$name-sync.db'),
-        name: name,
-        mobile: mobile,
-        address: address,
-        shownAddress: shown,
-        ports: at ?? ports,
-        update: update,
-        asleep: asleep,
-        boxes: boxes(name),
-      ),
-    );
-    running.add(service);
-    await service.refresh();
-    return service;
-  }
-
-  Future<void> stop(VaultService service) async {
-    running.remove(service);
-    await service.stop();
-  }
-
-  Future<void> until(FutureOr<bool> Function() done, String what, {int seconds = 15}) async {
-    final watch = Stopwatch()..start();
-    while (!await done()) {
-      if (watch.elapsed > Duration(seconds: seconds)) fail('Waited too long: $what');
-      await Future<void>.delayed(const Duration(milliseconds: 3));
-    }
-  }
-
-  Future<SyncState> state(VaultService s, bool Function(SyncState) good, String what) async {
-    await until(() => s.sync!.state != null && good(s.sync!.state!), what);
-    return s.sync!.state!;
-  }
-
-  Future<String> code(VaultService s) async {
-    await s.sync!.openPairing();
-    await s.sync!.showCode();
-    return (await state(s, (x) => x.code != null, 'code')).code!;
-  }
-
-  Future<void> pair(VaultService shows, VaultService types) async {
-    final text = await code(shows);
-    await types.sync!.openPairing();
-    await types.sync!.enterCode(text);
-    await state(shows, (x) => x.anyConnected, 'connected');
-    await state(types, (x) => x.anyConnected, 'connected');
-  }
-
-  File file(String device, String path) => File(p.join(home.path, device, path));
-
-  String? read(String device, String path) {
-    try {
-      return file(device, path).readAsStringSync();
-    } on FileSystemException {
-      return null;
-    }
-  }
+  tearDown(apps.tearDown);
+  final start = apps.start, stop = apps.stop, until = apps.until, state = apps.state;
+  final code = apps.code, pair = apps.pair, file = apps.file, read = apps.read, boxes = apps.boxes;
 
   test('a code says where the device is', () {
     final random = Random(1);
@@ -184,7 +92,7 @@ void main() {
       final box = await BoxService.start(
           BoxSetup(home: boxes(name), ids: ids, name: name, mobile: name == 'Phone'),
           secret: '482913');
-      running.add(box);
+      apps.running.add(box);
       await box.refresh();
       return box;
     }
@@ -205,7 +113,7 @@ void main() {
 
     // Nothing of it can be found in any file of either device.
     await Future<void>.delayed(const Duration(milliseconds: 1300));
-    for (final entry in home.listSync(recursive: true).whereType<File>()) {
+    for (final entry in apps.home.listSync(recursive: true).whereType<File>()) {
       expect(entry.path.toLowerCase(), isNot(contains('diary')));
       if (p.extension(entry.path) == '.dll') continue;
       final text = latin1.decode(entry.readAsBytesSync());
@@ -274,9 +182,9 @@ void main() {
     await same('first');
 
     final place = VaultPlace(
-        root: p.join(home.path, 'PC'),
-        index: p.join(home.path, 'PC.db'),
-        book: p.join(home.path, 'PC-sync.db'));
+        root: p.join(apps.home.path, 'PC'),
+        index: p.join(apps.home.path, 'PC.db'),
+        book: p.join(apps.home.path, 'PC-sync.db'));
     await stop(pc);
     await VaultService.encrypt(place, passphrase);
     // Written while the other one is locked.
@@ -445,12 +353,12 @@ void main() {
   test('once a connection is closed, nothing more comes out of it', () async {
     final pc = await start('PC');
     for (var i = 0; i < 1000; i++) {
-      File(p.join(home.path, 'PC', 'Note $i.md')).writeAsStringSync('# Note $i\n\n${'text $i ' * 200}');
+      File(p.join(apps.home.path, 'PC', 'Note $i.md')).writeAsStringSync('# Note $i\n\n${'text $i ' * 200}');
     }
     await pc.refresh();
     final phone = await start('Phone', mobile: true);
     await pair(pc, phone);
-    int files() => Directory(p.join(home.path, 'Phone')).listSync().whereType<File>().length;
+    int files() => Directory(p.join(apps.home.path, 'Phone')).listSync().whereType<File>().length;
     await until(() async => files() > 20, 'the first notes');
     await phone.sync!.removeDevice(phone.sync!.state!.devices.single.id);
     await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -559,9 +467,9 @@ void main() {
     final maker = Maker(1);
     final random = Random(1);
     final apk = Uint8List.fromList([for (var i = 0; i < 19 << 20; i++) random.nextInt(256)]);
-    final dist = Directory(p.join(home.path, 'dist'));
+    final dist = Directory(p.join(apps.home.path, 'dist'));
     UpdateSetup update(String name, String platform, String? folder) => UpdateSetup(
-        home: p.join(home.path, '$name-update'),
+        home: p.join(apps.home.path, '$name-update'),
         platform: platform,
         build: 3,
         folder: folder,
@@ -679,7 +587,7 @@ void main() {
       });
       await begin(
         update: UpdateSetup(
-          home: p.join(home.path, 'updates'),
+          home: p.join(apps.home.path, 'updates'),
           platform: 'android_arm64',
           build: 3,
           web: 'http://127.0.0.1:${server.port}/',
@@ -708,7 +616,7 @@ void main() {
 
   test('1,000 notes arrive', () async {
     final pc = await start('PC');
-    final folder = Directory(p.join(home.path, 'PC'));
+    final folder = Directory(p.join(apps.home.path, 'PC'));
     for (var i = 0; i < 1000; i++) {
       File(p.join(folder.path, 'Note $i.md')).writeAsStringSync('# Note $i\n\n${'text $i ' * 200}');
     }
